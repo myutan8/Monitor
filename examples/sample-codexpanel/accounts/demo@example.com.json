@@ -1,0 +1,13 @@
+{
+  "OPENAI_API_KEY": "DEMO_ONLY_NOT_A_REAL_KEY",
+  "auth_mode": "chatgpt",
+  "email": "demo@example.com",
+  "last_refresh": "2026-01-01T04:00:00Z",
+  "plan": "plus",
+  "tokens": {
+    "account_id": "demo-account-id",
+    "access_token": "DEMO_ONLY_NOT_A_REAL_TOKEN",
+    "refresh_token": "DEMO_ONLY_NOT_A_REAL_TOKEN",
+    "id_token": "DEMO_ONLY_NOT_A_REAL_TOKEN"
+  }
+}

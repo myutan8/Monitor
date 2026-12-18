@@ -1,0 +1,16 @@
+{
+  "version": 3,
+  "accounts": {
+    "demo-account-id": {
+      "tag": "demo",
+      "note": "synthetic demo only",
+      "pinned": false,
+      "cached_5h_used": 95,
+      "cached_5h_resets_at": "2026-01-01 17:00",
+      "cached_week_used": 42,
+      "cached_week_resets_at": "2026-01-07 00:00",
+      "cached_quota_at": "2026-01-01 12:00",
+      "auth_status": "ok"
+    }
+  }
+}

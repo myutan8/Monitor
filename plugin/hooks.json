@@ -1,0 +1,43 @@
+{
+  "monitor-conversation": {
+    "PreToolUse": [
+      {
+        "matcher": "^call_mcp_tool$|(^|.*(antigravity.codex.monitor|monitor)[_.:/-]+)(set_monitor_executor|get_dispatch_status|continue_monitor_dispatch|reply_to_monitor_question|open_codex_monitor)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ./scripts/conversation.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "monitor-followup": {
+    "PreToolUse": [
+      {
+        "matcher": "^schedule$",
+        "hooks": [{"type": "command", "command": "python ./followup_hook.py", "timeout": 5}]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^schedule$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ./followup_hook.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python ./followup_hook.py",
+        "timeout": 5
+      }
+    ]
+  }
+}
