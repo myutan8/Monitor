@@ -1,10 +1,18 @@
 # Monitor 1.1
 
-**Local-first task panel for Codex and DeepSeek Harness (DSH), with enhanced orchestration, permissions, approvals, retries, and half-automatic CodexPanel account-switch awareness.**
+**Local MCP plugin and task panel enabling Antigravity to invoke, switch, and orchestrate Codex and DeepSeek Harness (DSH) — with per-conversation dispatch gating, thread leases, approval policies, retries, and half-automatic CodexPanel awareness.**
 
 Project version: **1.1.0** · Compatibility base: `antigravity-codex-monitor 2.8.6` · MIT License
 
 > This is a locally enhanced branch of the open-source project [antigravity-codex-monitor](https://github.com/Lyl101010/antigravity-codex-monitor) by Lyl101010 (v2.8.6). The GitHub release version is **Monitor 1.1.0**; the plugin manifest version tracks Monitor (compatibility base: `antigravity-codex-monitor 2.8.6`). The release package contains **no credentials, accounts, ledgers, logs, or real screenshots**; all screenshots and examples are synthetic.
+
+## Overview: Calling Codex & DSH from Antigravity
+
+**Monitor** connects **Antigravity** to your local **Codex** (Codex CLI / Desktop) and **DeepSeek Harness (DSH)** executors through an MCP server, embedded Antigravity panel, and optional standalone local web dashboard (`127.0.0.1:18423`):
+
+- **Invoke Codex & DSH from Antigravity**: Delegate coding, refactoring, testing, or review tasks from an Antigravity chat to either **Codex** or **DSH**, with per-route model selection, reasoning effort, execution permissions, and workspace/worktree isolation.
+- **Per-conversation dispatch gate (closed by default)**: New chats stay locked until you toggle `开启派单` in the Monitor pane and explicitly request delegation, preventing unintended auto-dispatches.
+- **Live control & automatic callback**: Monitor commands, file changes, questions, and approval prompts in real time; steer or cancel running jobs; and let the event sidecar notify the originating Antigravity chat when a task finishes or needs input.
 
 ![Monitor 1.1 overview](docs/images/monitor-1.0-overview.png)
 

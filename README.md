@@ -2,7 +2,9 @@
 
 # Monitor 1.1
 
-**面向 Codex 与 DeepSeek Harness (DSH) 的本地任务面板 · 租约 / 审批 / 重试调度增强版**
+**让 Antigravity 直接调用与协同调度 Codex 及 DeepSeek Harness (DSH) 的 MCP 插件与本地任务面板**
+
+*双执行器切换 · 对话级派单开关 · 租约心跳 · 权限审批 · 自动重试 · CodexPanel 半自动切号联动*
 
 项目版本：**1.1.0** · 兼容基线：`antigravity-codex-monitor 2.8.6` · License: MIT
 
@@ -12,6 +14,14 @@
 > 本项目兼容基线为 `antigravity-codex-monitor 2.8.6`；当前版本为 **1.1.0**（`VERSION`、`plugin/plugin.json`、界面与文档同步）。插件在 Antigravity 中的显示名称已改为 **Monitor**，并使用自绘的 Monitor 图标（`plugin/assets/logo.svg`，与 Monitor 界面左上角图标一致）。
 >
 > **本仓库与发布包不包含任何本地数据**：没有真实账号、Token、账本、会话历史、日志、备份或真实截图。文档中的截图均使用合成示例数据；示例账号/目录/令牌均为占位演示内容。
+
+## 这是什么：在 Antigravity 中调用 Codex 与 DSH
+
+**Monitor** 是面向 **Antigravity** 的本地 MCP 插件与任务监控面板（内置嵌入式面板，并支持本机独立浏览器面板 `127.0.0.1:18423`）。安装插件后，你可以在 **Antigravity** 对话中直接调用本机的 **Codex**（Codex CLI / 桌面端）和 **DeepSeek Harness (DSH)** 执行任务：
+
+- **Antigravity 调度双执行器**：通过 MCP 工具在 Antigravity 中把编码、重构、测试、审查等任务派发给 **Codex** 或 **DSH**，在面板顶部随时切换下一次派单使用的执行器、模型、推理档位与工作区隔离模式（Worktree / Auto / In-place）。
+- **对话级派单开关（默认关闭）**：新对话默认锁定派单；需在当前对话的 Monitor 面板点击 `开启派单` 并明确要求派单后，Antigravity 才会调用 Codex / DSH，避免日常对话被意外外派。
+- **过程可视化与自动回传**：实时查看命令执行、文件变更、问答卡片与权限审批，支持运行中插队纠偏（steer）或中止；任务完成或需要决策时，通过事件 sidecar 自动通知并回传给原 Antigravity 对话。
 
 ## 界面预览
 
