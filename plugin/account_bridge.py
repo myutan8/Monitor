@@ -8,6 +8,7 @@ reads CodexPanel's local state files (never writes auth.json) to:
   * pause automatic Codex retries while a switch is planned, then resume after a switch.
 """
 from datetime import datetime
+import copy
 import json
 import math
 import os
@@ -62,28 +63,56 @@ def _parse_local_ms(text):
     return None
 
 
+_AUTH_CACHE = {"key": None, "value": None}
+
+
 def _read_auth():
     path = routing.codex_home() / "auth.json"
+    try:
+        st = path.stat()
+        key = (str(path), st.st_mtime_ns, st.st_size, st.st_ctime_ns)
+    except OSError:
+        key = (str(path), None, None, None)
+    if _AUTH_CACHE.get("key") == key and _AUTH_CACHE.get("value") is not None:
+        return dict(_AUTH_CACHE["value"])
     document = _read_json(path)
     if not isinstance(document, dict):
-        return {"available": False, "account_id": "", "email": "", "plan": "", "mtime_ms": 0}
+        value = {"available": False, "account_id": "", "email": "", "plan": "", "mtime_ms": 0}
+        _AUTH_CACHE.update(key=key, value=value)
+        return dict(value)
     tokens = document.get("tokens") if isinstance(document.get("tokens"), dict) else {}
-    try:
-        mtime_ms = int(path.stat().st_mtime * 1000)
-    except OSError:
-        mtime_ms = 0
-    return {
+    mtime_ms = int(st.st_mtime * 1000) if key[1] is not None else 0
+    value = {
         "available": True,
         "account_id": str(tokens.get("account_id") or ""),
         "email": str(document.get("email") or ""),
         "plan": str(document.get("plan") or document.get("plan_type") or ""),
         "mtime_ms": mtime_ms,
     }
+    _AUTH_CACHE.update(key=key, value=value)
+    return dict(value)
+
+
+_PANEL_CACHE = {"key": None, "value": None}
+
+
+def _panel_key(panel):
+    stamps = []
+    for name in ("meta.json", "switch_log.json", "settings.json"):
+        try:
+            st = (panel / name).stat()
+            stamps.append((st.st_mtime_ns, st.st_size, st.st_ctime_ns))
+        except OSError:
+            stamps.append(None)
+    return str(panel), tuple(stamps)
 
 
 def _read_panel():
     base = panel_home()
     panel = base / "panel"
+    key = _panel_key(panel)
+    if _PANEL_CACHE.get("key") == key and _PANEL_CACHE.get("value") is not None:
+        return _PANEL_CACHE["value"]
     meta = _read_json(panel / "meta.json")
     accounts = meta.get("accounts") if isinstance(meta, dict) and isinstance(meta.get("accounts"), dict) else {}
     switch_log = _read_json(panel / "switch_log.json")
@@ -91,13 +120,15 @@ def _read_panel():
         switch_log = []
     latest = switch_log[-1] if switch_log and isinstance(switch_log[-1], dict) else None
     settings = _read_json(panel / "settings.json")
-    return {
+    value = {
         "available": (panel / "meta.json").is_file() or (panel / "switch_log.json").is_file(),
         "accounts": accounts,
         "switch_log": switch_log,
         "latest_switch": latest,
         "settings": settings if isinstance(settings, dict) else {},
     }
+    _PANEL_CACHE.update(key=key, value=value)
+    return value
 
 
 def _account_meta(panel, auth):
@@ -203,11 +234,28 @@ def _default_state():
     }
 
 
+_STATE_CACHE = {"key": None, "document": None}
+
+
+def _state_key(path):
+    try:
+        st = path.stat()
+        return str(path), st.st_mtime_ns, st.st_size, st.st_ctime_ns
+    except OSError:
+        return str(path), None, None, None
+
+
 def _load_state():
-    document = _read_json(state_path())
+    path = state_path()
+    key = _state_key(path)
+    if _STATE_CACHE.get("key") == key and _STATE_CACHE.get("value_ready") is True:
+        document = _STATE_CACHE.get("document")
+    else:
+        document = _read_json(path)
+        _STATE_CACHE.update(key=key, document=document, value_ready=True)
     state = _default_state()
     if isinstance(document, dict):
-        state.update(document)
+        state.update(copy.deepcopy(document))
     return state
 
 
@@ -217,6 +265,7 @@ def _save_state(state):
     temporary = path.with_name(path.name + f".tmp.{os.getpid()}")
     temporary.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(temporary, path)
+    _STATE_CACHE.update(key=None, document=None, value_ready=False)
 
 
 def _apply_evaluation(state, auth, panel, monitor_quota, now):

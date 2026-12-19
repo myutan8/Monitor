@@ -16,7 +16,9 @@ import workspace_names
 import legacy_dispatch
 import run_models
 from rollout_compat import is_user_context, legacy_item, message_text
-from state_payload import _fit_state, history_previews, event_page, turn_text_page, MAX_PAYLOAD_BYTES
+from state_payload import (
+    MAX_PAYLOAD_BYTES, _fit_state_with_body, _payload_bytes, event_page, history_previews, turn_text_page,
+)
 
 import argparse
 import asyncio
@@ -54,11 +56,25 @@ def _sqlite_ro_uri(path):
     return f"{uri}?mode=ro"
 
 
+_STATE_DB_CACHE = {"key": None, "path": None}
+
+
 def state_database():
     if STATE_DB.is_file():  # also supports an explicitly selected database
         return STATE_DB
+    # The set of state_*.sqlite files changes only when the directory changes.
+    # Cache the scan (glob + stat of every candidate ran several times per poll).
+    try:
+        directory_stamp = CODEX_HOME.stat().st_mtime_ns
+    except OSError:
+        directory_stamp = 0
+    key = (str(CODEX_HOME), str(STATE_DB), directory_stamp)
+    if _STATE_DB_CACHE.get("key") == key and _STATE_DB_CACHE.get("path") is not None:
+        return _STATE_DB_CACHE["path"]
     candidates = ((run_models.signature(p), p) for p in CODEX_HOME.glob("state_*.sqlite"))
-    return max(((stamp[1], p) for stamp, p in candidates if stamp), default=(0, STATE_DB))[1]
+    found = max(((stamp[1], p) for stamp, p in candidates if stamp), default=(0, STATE_DB))[1]
+    _STATE_DB_CACHE.update(key=key, path=found)
+    return found
 
 
 SESSIONS_DIR = CODEX_HOME / "sessions"
@@ -359,6 +375,7 @@ _QUOTA_FILE_CACHE_MAX = 256
 _QUOTA_SCAN_INTERVAL_SEC = 20.0
 _QUOTA_CANDIDATE_LIMIT = 32
 _QUOTA_HOT_PATH_LIMIT = 16
+_FINGERPRINT_ROLLOUT_LIMIT = 64
 _QUOTA_CHECKPOINT_BYTES = 128
 _QUOTA_STATE = {
     "root": None, "scanned_at": None, "scan": None,
@@ -871,14 +888,27 @@ def format_cmd(item):
     return str(cmd or "")
 
 
+_SUMMARY_MARKERS = (
+    '"turn_context"', '"task_started"', '"task_complete"', '"turn_aborted"',
+    '"thread_settings_applied"', '"UserMessage"', '"AgentMessage"', '"session_meta"',
+    '"user_message"', '"agent_message"', '"message"', '"token_count"',
+    '"compacted"', '"context_compacted"', '"ContextCompaction"', '"contextCompaction"',
+)
+_SUMMARY_PATTERN = re.compile(b"|".join(re.escape(m.encode("ascii")) for m in _SUMMARY_MARKERS))
+
+
 def rollout_lines(stream, summary_only):
     for raw in stream:
+        # ASCII markers survive UTF-8 replacement decoding unchanged. A single
+        # scan can reject large outputs before allocating their decoded text.
+        # Many quotes mean many regex candidates. Sample only the last 256
+        # bytes to choose the search method; both still scan the entire line.
+        if summary_only and len(raw) >= 256 and raw.count(b'"', -256) < 40:
+            if _SUMMARY_PATTERN.search(raw):
+                yield raw.decode("utf-8", errors="replace")
+            continue
         line = raw.decode("utf-8", errors="replace")
-        if not summary_only or any(marker in line for marker in (
-                '"turn_context"', '"task_started"', '"task_complete"', '"turn_aborted"',
-                '"thread_settings_applied"', '"UserMessage"', '"AgentMessage"', '"session_meta"',
-                '"user_message"', '"agent_message"', '"message"', '"token_count"',
-                '"compacted"', '"context_compacted"', '"ContextCompaction"', '"contextCompaction"')):
+        if not summary_only or any(marker in line for marker in _SUMMARY_MARKERS):
             yield line
 
 
@@ -936,6 +966,20 @@ def parse_rollout(path_str, *, summary_only=False, preview=False):
         return _read_cached_rollout(path, key, summary_only, preview)
 
 
+def _rollout_preview_bytes(turns):
+    # The full turns still belong to the caller. Copy only the branches
+    # containing log bodies and serialize immediately, before caching.
+    def preview_event(event):
+        if "output" in event:
+            event = {**event, "output": ""}
+        if "changes" in event:
+            event = {**event, "changes": [{**change, "diff": ""} for change in event["changes"]]}
+        return event
+
+    records = [{**turn, "events": [preview_event(event) for event in turn["events"]]} for turn in turns]
+    return json.dumps([records, turns.quota], separators=(",", ":")).encode("ascii")
+
+
 def _read_cached_rollout(path, key, summary_only, preview):
     global _rollout_cache_size
     try:
@@ -973,14 +1017,7 @@ def _read_cached_rollout(path, key, summary_only, preview):
                 if not summary_only and len(encoded) >= 16_384 and all(t["status"] != "running" for t in turns):
                     # Preserve event identities, counts, times and command phases for
                     # merging launcher/worker records; omit large unopened log bodies.
-                    records, quota = json.loads(encoded)
-                    for record in records:
-                        for event in record["events"]:
-                            if "output" in event:
-                                event["output"] = ""
-                            for change in event.get("changes", ()):
-                                change["diff"] = ""
-                    projected = json.dumps([records, quota], separators=(",", ":")).encode("ascii")
+                    projected = _rollout_preview_bytes(turns)
                     if len(projected) < len(encoded) * .8:
                         light = projected
                 entry = _CachedRollout(stamp, encoded, turns.checkpoint, light)
@@ -1003,6 +1040,7 @@ def _parse_rollout(path_str, stream, *, summary_only=False, checkpoint=None, reu
     paginated = anonymous_turn = False
     shell_calls = {}
     raw_messages = {}
+    file_indexes = {}
     if checkpoint:
         (records, turns.quota, thread_model, context_model, last_effort, last_cwd, next_tier,
          paginated, anonymous_turn, shell_calls, raw_messages) = json.loads(checkpoint.state)
@@ -1046,6 +1084,16 @@ def _parse_rollout(path_str, stream, *, summary_only=False, checkpoint=None, reu
             context_model = ""
             turns.append(current)
         return current
+
+    def file_index(turn):
+        index = file_indexes.get(id(turn))
+        if index is None:
+            index = {}
+            for existing in turn.get("files", []):
+                pair = (path_key(existing.get("path", "")), path_key(existing.get("move_path", "")))
+                index.setdefault(pair, existing)
+            file_indexes[id(turn)] = index
+        return index
 
     for raw in rollout_lines(stream, summary_only):
         if not raw.strip():
@@ -1204,6 +1252,7 @@ def _parse_rollout(path_str, stream, *, summary_only=False, checkpoint=None, reu
                         continue
                     changes = item.get("changes") or {}
                     file_items = []
+                    index = file_index(tr)
                     for fpath, meta in changes.items():
                         cpath = clean_path(fpath)
                         kind = meta.get("type", "edit") if isinstance(meta, dict) else "edit"
@@ -1226,10 +1275,11 @@ def _parse_rollout(path_str, stream, *, summary_only=False, checkpoint=None, reu
                         if move_path:
                             file["move_path"] = move_path
                         file_items.append(dict(file, diff=diff))
-                        existing = next((x for x in tr["files"] if path_key(x["path"]) == path_key(cpath)
-                                         and path_key(x.get("move_path", "")) == path_key(move_path)), None)
+                        pair = (path_key(cpath), path_key(move_path))
+                        existing = index.get(pair)
                         if existing is None:
                             tr["files"].append(file)
+                            index[pair] = file
                         elif kind == "delete":
                             existing["kind"] = "delete"
                         elif existing["kind"] != "add":
@@ -1407,10 +1457,13 @@ _state_reads = {}
 _state_reads_lock = threading.Lock()
 
 
-def build_state(limit=25, include_session_id="", include_dispatch_id="", *, conversation="", query="", selection=None, preview_history=False):
+def build_state(limit=25, include_session_id="", include_dispatch_id="", *, conversation="", query="", selection=None,
+                preview_history=False, reconciled=False):
     if selection is not None:
-        return _build_state(limit, include_session_id, include_dispatch_id, conversation, query, selection, preview_history)
-    key = (CODEX_HOME, active_language(), limit, include_session_id, include_dispatch_id, conversation, query, preview_history)
+        return _build_state(limit, include_session_id, include_dispatch_id, conversation, query, selection, preview_history,
+                            reconciled=reconciled)
+    key = (CODEX_HOME, active_language(), limit, include_session_id, include_dispatch_id, conversation, query,
+           preview_history, reconciled)
     with _state_reads_lock:
         owner = key not in _state_reads
         if owner:
@@ -1422,7 +1475,8 @@ def build_state(limit=25, include_session_id="", include_dispatch_id="", *, conv
     if not owner:
         return json.loads(future.result())
     try:
-        state = _build_state(limit, include_session_id, include_dispatch_id, conversation, query, preview_history=preview_history)
+        state = _build_state(limit, include_session_id, include_dispatch_id, conversation, query,
+                             preview_history=preview_history, reconciled=reconciled)
     except BaseException as exc:
         with _state_reads_lock:
             waiting = _state_reads.pop(key)
@@ -1441,9 +1495,14 @@ def build_state(limit=25, include_session_id="", include_dispatch_id="", *, conv
     return state
 
 
-def _build_state(limit, include_session_id, include_dispatch_id, conversation, query, selection=None, preview_history=False):
-    routing.reap_interrupted(conversation)
-    recover_launchers()
+def _build_state(limit, include_session_id, include_dispatch_id, conversation, query, selection=None, preview_history=False,
+                 reconciled=False):
+    # /api/state computes the fingerprint right before rebuilding and that
+    # computation already ran the reaper/launcher recovery for this change.
+    # Other callers (MCP resources, history/text pages, tests) keep the default.
+    if not reconciled:
+        routing.reap_interrupted(conversation)
+        recover_launchers()
     query = query.strip().casefold()[:240]
     dispatch_stat = _dispatch_log_stat()
     dispatches = list(selection[2]) if selection is not None else load_dispatches()
@@ -1998,7 +2057,8 @@ def _compute_fingerprint_uncached(include_session_id="", include_dispatch_id="")
         if db is not None and db.execute("PRAGMA user_version").fetchone()[0] >= 9:
             for (registered,) in db.execute("""SELECT native_rollout_path FROM jobs
                     WHERE executor='codex' AND native_rollout_path IS NOT NULL GROUP BY native_rollout_path
-                    ORDER BY MAX(status='running') DESC, MAX(updated) DESC, native_rollout_path"""):
+                    ORDER BY MAX(status='running') DESC, MAX(updated) DESC, native_rollout_path
+                    LIMIT ?""", (_FINGERPRINT_ROLLOUT_LIMIT,)):
                 path = existing_rollout(pathlib.Path(registered))
                 if len(quota_paths) < _QUOTA_HOT_PATH_LIMIT:
                     quota_paths[path] = None
@@ -2299,7 +2359,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                   "/api/retry/retry": "retry_job", "/api/retry/abandon": "abandon_job",
                   "/api/thread-leases/release": "lease_release",
                   "/api/shutdown": "shutdown",
-                  "/api/update/install": "update", "/api/update/cli": "update", "/api/update/dismiss": "update"}.get(self.path)
+                  "/api/update/install": "update", "/api/update/cli": "update", "/api/update/dismiss": "update",
+                  "/api/export": "export"}.get(self.path)
         reply_action = action in ("continue", "question_reply", "steer", "desktop_queue")
         if not action:
             self.send_error(404)
@@ -2495,6 +2556,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif action == "project_clear":
                 result = clear_project_monitor_records(
                     data.get("project_key") or "", data.get("confirmation") or "")
+            elif action == "export":
+                import session_export
+                result = session_export.export(
+                    data.get("conversation_id") or "", data.get("dispatch_id") or "",
+                    bool(data.get("raw")), data.get("expected_session_id") or "")
             elif action == "retry_job":
                 conversation = routing.identity(data.get("conversation_id") or "")
                 result = orchestration.manual_retry(conversation, data.get("dispatch_id"))
@@ -2640,6 +2706,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.update_json(result)
             return
         if url.path in ("/api/state", "/api/history", "/api/text"):
+            body = None
             opts = parse_qs(url.query, keep_blank_values=True)
             get = lambda key: opts.get(key, [""])[0]
             query = get("query")[:240]
@@ -2668,7 +2735,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     data = {"language": language, "changed": False, "fingerprint": fp, "server_time_ms": routing.now_ms()}
                 else:
                     state_started = time.perf_counter()
-                    data = build_state(25, sid, did, query=query, preview_history=preview)
+                    data = build_state(25, sid, did, query=query, preview_history=preview, reconciled=True)
                     if selected is None:
                         # Reuse the search snapshot when it has a selected conversation;
                         # only fall back to the overview scope if a search returned no rows.
@@ -2692,12 +2759,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     data["supports_history_previews"] = True
                     if preview and not did:
                         history_previews(data, sid)
-                    data = _fit_state(data, MAX_PAYLOAD_BYTES, sid, did)
+                    data, body = _fit_state_with_body(data, MAX_PAYLOAD_BYTES, sid, did)
                     state_ms = (time.perf_counter() - state_started) * 1000
                     _metric_timing("state_build", state_ms)
                     with _METRICS_LOCK:
                         _METRICS["last_status_build_ms"] = round(state_ms, 1)
-            body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            if body is None:
+                body = _payload_bytes(data)
             content_type = "application/json; charset=utf-8"
         else:
             self.send_error(404)

@@ -33,7 +33,10 @@ def install_lock(root):
 
 
 NAME = "antigravity-codex-monitor"
-REPO = "Lyl101010/" + NAME
+# Monitor 1.x is maintained in this fork. Keeping the upstream repository here
+# would make "check updates" compare a 1.1.0 install against upstream 2.x and
+# offer a package that would overwrite this fork.
+REPO = "myutan8/Monitor"
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 LATEST_METADATA = f"https://github.com/{REPO}/releases/latest/download/monitor-update.json"
 NOTICE_FILE = "major-upgrade.json"

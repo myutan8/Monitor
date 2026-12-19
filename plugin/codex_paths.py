@@ -1,6 +1,19 @@
 """Resolve the Monitor's Codex home before handing work to another directory."""
 import os
+from functools import lru_cache
 from pathlib import Path
+
+
+@lru_cache(maxsize=64)
+def _resolved_home(raw, profile, cwd_key, resolve):
+    home = Path(raw)
+    if home.parts and home.parts[0] == "~":
+        home = Path(profile or Path.home()).joinpath(*home.parts[1:])
+    else:
+        home = home.expanduser()
+    if cwd_key is not None:
+        home = Path(cwd_key) / home
+    return home.resolve() if resolve else Path(os.path.abspath(home))
 
 
 def _data_home(variable, default, env=None, *, cwd=None, resolve=True):
@@ -8,14 +21,12 @@ def _data_home(variable, default, env=None, *, cwd=None, resolve=True):
     profile = env.get("USERPROFILE" if os.name == "nt" else "HOME")
     if not profile and os.name == "nt" and env.get("HOMEPATH"):
         profile = os.path.join(env.get("HOMEDRIVE", ""), env["HOMEPATH"])
-    home = Path(env.get(variable) or default)
-    if home.parts and home.parts[0] == "~":
-        home = Path(profile or Path.home()).joinpath(*home.parts[1:])
-    else:
-        home = home.expanduser()
-    if cwd is not None:
-        home = cwd / home
-    return home.resolve() if resolve else Path(os.path.abspath(home))
+    raw = env.get(variable) or default
+    # Path.resolve() walks the filesystem and was a measurable cost in the
+    # fingerprint hot path (many routing.database() calls per poll). The env
+    # values are part of the key, so tests or callers switching CODEX_HOME
+    # still get the correct directory.
+    return _resolved_home(str(raw), str(profile or ""), str(cwd) if cwd is not None else None, bool(resolve))
 
 
 def codex_home(env=None, *, cwd=None, resolve=True):

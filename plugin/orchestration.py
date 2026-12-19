@@ -369,6 +369,9 @@ def is_readonly_command(command):
     return False
 
 
+_DSH_READONLY_TOOLS = frozenset({"read", "read_image", "glob", "grep"})
+
+
 def classify_approval_risk(row):
     try:
         payload = json.loads(row["payload_json"] or "{}")
@@ -376,6 +379,16 @@ def classify_approval_risk(row):
         payload = {}
     if row["kind"] != "approval":
         return "none", ""
+    meta = payload.get("approval_meta")
+    if row["source"] == "dsh_question" and isinstance(meta, dict):
+        # DSH does not attach a free-form read-only flag to approval/request.
+        # Trust only its structured tool name, and only an exact allowlist of
+        # tools that cannot mutate files or execute commands. Never infer
+        # risk from the localized question text or the model's reason.
+        tool_name = str(meta.get("tool_name") or "").strip().lower()
+        if tool_name in _DSH_READONLY_TOOLS:
+            return "read_only", "DSH 只读工具：" + tool_name
+        return "unknown", "无法确认 DSH 操作是否只读"
     method = str(payload.get("approval_method") or "")
     if method.endswith("fileChange/requestApproval") or (not method and (payload.get("changes") or payload.get("grantRoot")) and not payload.get("command")):
         return "write", "文件修改请求"
@@ -670,21 +683,48 @@ def list_retry_jobs(conversation=""):
 def process_retry_tick(now=None, *, launch=True):
     now = int(now if now is not None else _now())
     summary = {"analyzed": 0, "scheduled": 0, "dead_letter": 0, "launched": 0, "failed_launch": 0, "paused": 0}
-    due = []
+    # One owner across dashboard and every MCP process. A skipped tick is safe:
+    # the owner is already doing the same work and the next tick is 5s away.
+    import dispatch_log
+
+    lock_path = routing.codex_home() / "monitor-retry-scheduler.lock"
     try:
-        with routing.connection(True) as db:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with dispatch_log.locked(lock_path, wait=False):
+            return _process_retry_tick_locked(now, launch=launch, summary=summary)
+    except OSError:
+        return summary
+
+
+def _process_retry_tick_locked(now, *, launch=True, summary=None):
+    summary = summary or {"analyzed": 0, "scheduled": 0, "dead_letter": 0, "launched": 0, "failed_launch": 0, "paused": 0}
+    due = []
+    # Read-only preflight: an idle Monitor must not open BEGIN IMMEDIATE every tick.
+    try:
+        with routing.connection() as db:
             if db is None or db.execute("PRAGMA user_version").fetchone()[0] < 22:
                 return summary
-            rows = db.execute("SELECT * FROM jobs WHERE status='failed' AND retry_state='' LIMIT 100").fetchall()
-            for row in rows:
-                result = analyze_failed_job(db, row, now)
-                summary["analyzed"] += 1
-                summary["scheduled" if result == "scheduled" else "dead_letter"] += 1
-            due = [dict(row) for row in db.execute("""SELECT id,executor,conversation FROM jobs
-                WHERE status='failed' AND retry_state='scheduled' AND next_retry_ms IS NOT NULL AND next_retry_ms<=?
-                ORDER BY next_retry_ms LIMIT 10""", (now,)).fetchall()]
+            pending_analysis = db.execute(
+                "SELECT 1 FROM jobs WHERE status='failed' AND retry_state='' LIMIT 1").fetchone() is not None
+            if not pending_analysis:
+                due = [dict(row) for row in db.execute("""SELECT id,executor,conversation FROM jobs
+                    WHERE status='failed' AND retry_state='scheduled' AND next_retry_ms IS NOT NULL AND next_retry_ms<=?
+                    ORDER BY next_retry_ms LIMIT 10""", (now,)).fetchall()]
     except (OSError, sqlite3.Error):
         return summary
+    if pending_analysis:
+        try:
+            with routing.connection(True) as db:
+                rows = db.execute("SELECT * FROM jobs WHERE status='failed' AND retry_state='' LIMIT 100").fetchall()
+                for row in rows:
+                    result = analyze_failed_job(db, row, now)
+                    summary["analyzed"] += 1
+                    summary["scheduled" if result == "scheduled" else "dead_letter"] += 1
+                due = [dict(row) for row in db.execute("""SELECT id,executor,conversation FROM jobs
+                    WHERE status='failed' AND retry_state='scheduled' AND next_retry_ms IS NOT NULL AND next_retry_ms<=?
+                    ORDER BY next_retry_ms LIMIT 10""", (now,)).fetchall()]
+        except (OSError, sqlite3.Error):
+            return summary
     if launch:
         try:
             import account_bridge

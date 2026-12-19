@@ -2,6 +2,50 @@
 
 本项目基于 `antigravity-codex-monitor 2.8.6`（MIT，Lyl101010）做本地增强；当前发布版本为 **Monitor 1.1.0**（`VERSION` 与 `plugin/plugin.json` 同步为 `1.1.0`；2.8.6 是上游兼容基线代号）。
 
+### 最新界面与审批修复
+
+- 新版面板新增「导出整个对话 ZIP…」与侧栏右键「导出完整子会话 ZIP…」，复用 `session_export` 后端；支持附带原生日志，并显示导出条数与本地 ZIP 路径。
+- 移除新版界面中的「经典界面」入口，保留 `/classic` 仅作隐藏回退地址；统一新版 UI 与 Monitor 图标。
+- DSH 审批桥接传递 `approval_meta.tool_name/call_id` 结构化字段；`auto_readonly` 仅在工具名精确属于只读白名单（`read`、`read_image`、`glob`、`grep`）时自动放行，不根据问题文本猜测；`bash`/`pwsh`/写工具与缺失元数据仍转人工确认。
+- 回归：Python 54 项、Node 26 项通过；最新安装版 1.1.0 已部署。
+
+## [Unreleased] — opt/v1.1.0-goal
+
+### 性能与稳定性
+
+- 重试调度改为跨进程单主文件锁 + 只读预检：空闲 tick 不再打开 `BEGIN IMMEDIATE` 写事务，dashboard 与每个 MCP 进程只由获得锁的进程执行分析/重试（`plugin/orchestration.py`、`plugin/routing.py`）。
+- 轮询指纹热路径优化：`codex_paths._resolved_home` 缓存路径解析、`state_database()` 按目录 mtime 缓存 `state_*.sqlite` 扫描、`routing.fingerprint()` 节流 `reap_interrupted()`（默认 2 秒，环境变量 `ANTIGRAVITY_MONITOR_FINGERPRINT_REAP_SECONDS` 可调）、指纹仅保留最近/活跃的 64 条已注册 rollout 路径（`plugin/dashboard_server.py`、`plugin/routing.py`、`plugin/codex_paths.py`）。
+- 更新检查仓库从上游改为本 fork `myutan8/Monitor`，避免 1.1.0 安装被提示更新到上游 2.x 覆盖包（`plugin/updates.py`）。
+- 状态重建优化：`/api/state` 在指纹计算已执行恢复后以 `reconciled=True` 调用 `build_state`，跳过重复 `reap_interrupted()`/`recover_launchers()`；`account_bridge._read_panel()` 按 meta/switch_log/settings 文件签名缓存 JSON 读取（`plugin/dashboard_server.py`、`plugin/account_bridge.py`）。
+- 账号摘要缓存：`account_bridge._read_auth()` 按 `auth.json` 的 mtime/size/ctime 签名缓存只读摘要（不缓存 token），文件未变时避免重复解析（`plugin/account_bridge.py`）。
+- 切号状态缓存：`account_bridge._load_state()` 按 `monitor-account-switch.json` 文件签名缓存解析结果，返回深拷贝防止调用方修改污染；`_save_state()` 写盘后立即失效缓存（`plugin/account_bridge.py`）。
+- 大状态超出字节预算时，命令输出和文件 diff 只计算替换后缀的 JSON 字节差。首屏内容、裁剪顺序、历史分页和文本恢复逻辑保持不变。
+- `/api/state` 的完整响应符合预算时，直接发送该次预算检查生成的 UTF-8 字节，避免重复序列化。超预算时仍按原规则裁剪并重新编码。
+
+### 内存、原生日志与面板渲染（`9017e65` 至 `df2cbbe`）
+
+- 代码块复制原文随 Markdown 缓存和可见轮次保留。连续替换 2,400 条含代码的合成回复后，Chrome 回收后的 JS 堆中位数从 21.04 降至 2.77 MiB。早期仍显示的代码块可继续复制。
+- 摘要先匹配长行的字节标记，避免解码无关输出。165 份本机日志重新解析摘要的整批耗时中位数从 3.58 降至 1.40 秒。生成预览时只复制需改写的分支，完整日志与预览继续独立读取。
+- 侧栏、头像和模型菜单同步设置内联图标，避免解析重复的大段图片字符串。50 个 DSH 会话、当前 25 轮的合成增量渲染与布局中位数从 35.6 降至 3.6 ms。
+- 本轮 Python 51 项、Node 6 项通过。浏览器使用模拟宿主和临时 API 验证。测试范围、单会话边界、常驻内存和回滚步骤见[本地性能报告](docs/PERFORMANCE-PROFILE.md#memory-ui)。
+
+### 本地合成负载对照（`e3c695a` 至 `752c6ec`）
+
+- 8 个会话、800 个事件的回环 HTTP 请求中位数从 48.63 ms 降至 45.69 ms。8 个会话、1,920 个事件且含长文本时，从 129.78 ms 降至 113.85 ms。两项优化均在状态构建之后生效。
+- 47 项 Python、6 项 Node 通过。对照条件、字节等价检查、待确认方案和回滚说明见[本地性能报告](docs/PERFORMANCE-PROFILE.md)。
+
+### 实测（本机真实账本，v1.1.0 基线 vs opt 分支）
+
+- `_compute_fingerprint_uncached`（20 次，清缓存）：中位数约 15.9–16.3 ms → 11.1–11.4 ms（约 -30%）。
+- 预热后 state 重建路径（9 次，`reconciled=True`，即 `/api/state` 的实际路径）：中位数 29.53 ms → 18.77 ms，加入账号摘要/切号状态缓存后 18.04 ms（约 -39%）。
+- 40 次空闲 `process_retry_tick(launch=False)`：写连接 40 → 0，总连接 80 → 80。
+- 测试：42 项 Python + 6 项 Node 通过；真实账本已清空任务，独立 UI 冒烟依赖示例任务不适用于空账本；嵌入冒烟在最后一轮重跑时因测试环境 Chrome target unavailable 未完成（此前同一优化代码已通过一次），非功能断言失败。
+
+### 说明
+
+- 未修改 SQLite schema（仍为 23）、MCP 工具列表、HTTP 路由、配置格式与派单门禁语义。
+- 唯一行为取舍：指纹死 worker 回收最坏延迟由每次轮询 ≤2 秒；已注册 rollout 指纹最多跟踪 64 条（运行中优先，其次最近更新），避免历史账本无限拖慢轮询。
+
 ## [1.1.0] - 2026-12-19
 
 ### 新增：对话级派单硬开关（默认关闭）

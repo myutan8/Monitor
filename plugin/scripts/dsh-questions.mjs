@@ -37,12 +37,16 @@ export function apply(ctx) {
   );
 }
 
-export async function bridgeQuestion(dir, attempt, { agent, questions, signal }, approval = false) {
+export async function bridgeQuestion(dir, attempt, { agent, questions, signal }, approval = false, approvalMeta = null) {
   signal?.throwIfAborted();
   const id = randomUUID();
   const key = { attempt_id: attempt, question_id: id, session_id: agent.id };
   const req = join(dir, 'req-' + id + '.json');
-  await publish(req, { ...key, questions, ...(approval ? { approval: true } : {}) });
+  await publish(req, {
+    ...key,
+    questions,
+    ...(approval ? { approval: true, ...(approvalMeta ? { approval_meta: approvalMeta } : {}) } : {}),
+  });
   try {
     for (;;) {
       signal?.throwIfAborted();

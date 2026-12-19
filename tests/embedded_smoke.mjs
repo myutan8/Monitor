@@ -163,6 +163,16 @@ try {
   const clicks = await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; d.querySelector('.exec-toggle')?.click(); d.querySelector('#modelChip')?.click(); return true; })()`);
   const opened = await cdp.waitFor(`(() => { const d = document.querySelector('#appFrame').contentDocument; return d.querySelector('.exec-card')?.classList.contains('open') && !d.querySelector('#modelMenu').hidden && d.querySelector('#modelMenu').textContent.includes('GPT-6.3-Astra'); })()`);
   if (!opened) throw new Error('embedded interactions failed');
+  const iconsReady = () => cdp.waitFor(`(() => {
+    const d = document.querySelector('#appFrame').contentDocument;
+    const pairs = [['.session .mini-tag img', '#iconCodexTop'], ['.reply-avatar', '#iconCodexTop'],
+                   ['#modelMenu .menu-orb-img', '#modelOrb']];
+    return pairs.every(([selector, reference]) => {
+      const img = d.querySelector(selector);
+      return img?.complete && img.naturalWidth > 0 && img.src === d.querySelector(reference)?.src;
+    });
+  })()`, 4000);
+  if (!await iconsReady()) throw new Error('Codex session, reply or model icon missing');
   const expandedContent = await cdp.waitFor(`!!document.querySelector('#appFrame').contentDocument.querySelector('.exec-body [data-action="load-history"]')`);
   if (!expandedContent) throw new Error('lazy expanded exec body missing history button');
   await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; d.querySelector('#modelChip')?.click(); d.querySelector('#toolboxToggle')?.click(); return true; })()`);
@@ -244,6 +254,31 @@ try {
   await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; if (d.querySelector('#modelMenu').hidden) d.querySelector('#modelChip')?.click(); return true; })()`);
   const dshMenu = await cdp.waitFor(`(() => { const d = document.querySelector('#appFrame').contentDocument; const m = d.querySelector('#modelMenu'); return !m.hidden && /DeepSeek-V4\\.1-Flash/.test(m.textContent) && !/GPT-6\\.3-Astra/.test(m.textContent) && !/跟随配置/.test(m.textContent); })()`, 8000);
   if (!dshMenu) throw new Error('DSH model menu did not switch to DeepSeek models');
+  if (!await iconsReady()) throw new Error('DSH model switch changed or lost an icon');
+  // Keep the first reply visible after its Markdown cache entry is evicted.
+  // The last two blocks share cached HTML. Never write to the system clipboard.
+  const code = '> ```js\n> const msg = "<中文>🚀";\n> ```\n\n```diff\n-before\n\n+after\n```';
+  const replies = [code, ...Array.from({ length: 81 }, (_, i) => 'reply ' + i), '```\nrepeat\n```', '```\nrepeat\n```'];
+  const copyTurns = replies.map((final_message, i) => ({ turn_id: 'copy-' + i, status: 'completed', final_message }));
+  await cdp.eval(`(() => {
+    state.sessions[0].turns = ${JSON.stringify(copyTurns)};
+    document.querySelector('#appFrame').contentDocument.querySelector('#refreshBtn').click();
+  })()`);
+  if (!await cdp.waitFor(`document.querySelector('#appFrame').contentDocument.querySelectorAll('#feed .copy-code').length === 4`)) {
+    throw new Error('copy test replies did not render');
+  }
+  const copied = await cdp.eval(`(() => {
+    const frame = document.querySelector('#appFrame').contentWindow;
+    const writes = [];
+    Object.defineProperty(frame.navigator, 'clipboard', { configurable: true, value: { writeText: async text => writes.push(text) } });
+    try {
+      frame.document.querySelectorAll('#feed .copy-code').forEach(button => button.click());
+      return writes;
+    } finally { delete frame.navigator.clipboard; }
+  })()`);
+  if (JSON.stringify(copied) !== JSON.stringify(['const msg = "<中文>🚀";', '-before\n\n+after', 'repeat', 'repeat'])) {
+    throw new Error('copy after cache eviction or reuse failed: ' + JSON.stringify(copied));
+  }
   if (cdp.errors.length) throw new Error('console errors: ' + cdp.errors.join(' | '));
   console.log(JSON.stringify({ ok: true, rendered, opened, drawer, pendingModal: true, answered, compactSeen, historySeen, textSeen, defaultsSeen, defaultsSaved, deleteSeen, ctxMenuSeen, ctxDeleteSeen, groupMenuSeen, groupPreview, groupCleared, gateOn, gateOff, gateBack, dshRoute, dshMenu }, null, 2));
 } catch (err) {

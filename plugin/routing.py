@@ -7,6 +7,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from contextlib import closing, contextmanager
@@ -2397,8 +2398,37 @@ def reap_interrupted(conversation=""):
                                   WHERE job_id=? AND json_extract(event,'$.phase')='waiting'""", (row["id"],))
 
 
+_FINGERPRINT_REAP_LOCK = threading.Lock()
+_FINGERPRINT_REAP_LAST = 0.0
+_FINGERPRINT_REAP_SECONDS = max(0.0, float(os.environ.get("ANTIGRAVITY_MONITOR_FINGERPRINT_REAP_SECONDS", "2.0")))
+
+
+def _reap_for_fingerprint():
+    """Reap dead workers at most once per interval instead of every UI poll.
+
+    Active polls arrive every ~0.65s and idle polls every ~1.8s; a stale worker
+    is at least 15s old before reap_interrupted considers it, so checking every
+    couple of seconds loses nothing while avoiding a read transaction per poll.
+    """
+    global _FINGERPRINT_REAP_LAST
+    if not _FINGERPRINT_REAP_SECONDS:
+        reap_interrupted()
+        return
+    if time.monotonic() - _FINGERPRINT_REAP_LAST < _FINGERPRINT_REAP_SECONDS:
+        return
+    if not _FINGERPRINT_REAP_LOCK.acquire(blocking=False):
+        return
+    try:
+        if time.monotonic() - _FINGERPRINT_REAP_LAST < _FINGERPRINT_REAP_SECONDS:
+            return
+        reap_interrupted()
+        _FINGERPRINT_REAP_LAST = time.monotonic()
+    finally:
+        _FINGERPRINT_REAP_LOCK.release()
+
+
 def fingerprint():
-    reap_interrupted()
+    _reap_for_fingerprint()
     try:
         st = database().stat()
         # Host transcripts and DSH request headers can arrive between worker events.

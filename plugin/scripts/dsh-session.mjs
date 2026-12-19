@@ -287,7 +287,11 @@ export async function runNative(ctx, r, send, signal) {
         ...(req.signal ? [req.signal] : []),
         AbortSignal.timeout(300000),
       ]);
-      return bridgeQuestion(r.private, r.attempt, { agent, questions, signal: stop }, approval);
+      const approvalMeta = approval ? {
+        tool_name: typeof req.toolName === 'string' ? req.toolName.slice(0, 120) : '',
+        ...(req.callId ? { call_id: String(req.callId).slice(0, 160) } : {}),
+      } : null;
+      return bridgeQuestion(r.private, r.attempt, { agent, questions, signal: stop }, approval, approvalMeta);
     };
     stops.push(
       ctx.on(

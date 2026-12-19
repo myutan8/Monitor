@@ -577,7 +577,6 @@
     <div id="railScroll" class="rail-scroll"></div>
     <div class="rail-footer">
       <span>⚙</span><span>Monitor v1.1</span>
-      <a href="/classic" target="_blank" rel="noopener" title="打开经典界面（高级功能回退）">经典界面 ↗</a>
     </div>
   </aside>
 
@@ -603,9 +602,8 @@
         <div id="moreMenu" class="more-menu" role="menu" hidden>
           <button class="more-item" type="button" data-action="refresh">↻ 立即刷新</button>
           <button class="more-item" type="button" data-action="open-defaults">⚙ 新对话默认配置…</button>
+          <button class="more-item" type="button" data-action="export-dialog" data-export-scope="conversation">⤓ 导出整个对话 ZIP…</button>
           <button class="more-item" type="button" data-action="delete-session">⌫ 删除当前任务记录…</button>
-          <div style="height:1px;background:#f0f0f0;margin:4px 4px"></div>
-          <a class="more-item" href="/classic" target="_blank" rel="noopener">▤ 经典界面（高级功能）</a>
         </div>
       </div>
     </header>
@@ -716,17 +714,19 @@
   const PERM_LABELS = { 'read-only': '仅可查看', 'workspace-write': '工作区内修改', 'full-access': '完全权限' };
 
   const state = {
-    data: null, conversationId: '', sessionId: '', query: '',
+    data: null, dataConv: '', conversationId: '', sessionId: '', query: '',
     context: null, contextConv: '', models: { codex: null, dsh: null }, modelsLoading: {}, modelsPromises: {},
     knownConvs: new Map(), railCollapsed: false, railOpen: false,
     groupOpen: new Map(),
     questionDraft: new Map(), questionError: '',
-    historyEvents: new Map(), historyCursor: new Map(), fullText: new Map(),
+    historyPages: new Map(), fullText: new Map(),
     modal: null, modalData: null, pendingDismissed: '',
     modalReturnFocus: null, probeConfirm: '', probeConfirmTimer: null, deleteArmed: false,
     turnSig: new Map(), feedMode: '', renderedSessionId: '',
     mdCache: new Map(), eventLimit: new Map(),
-    modelsAt: { codex: 0, dsh: 0 }, lastContextAt: 0, contextJson: '',
+    modelsAt: { codex: 0, dsh: 0 }, modelsConv: { codex: '', dsh: '' },
+    modelsRequestSeq: { codex: 0, dsh: 0 }, lastContextAt: 0, contextJson: '',
+    cacheSessions: new Map(), cacheTick: 0,
     approval: null, retryQueue: null, drawerBusy: false, leaseBusy: '', gateBusy: false, accountSwitch: null,
     polling: false,
     drawerOpen: false, drawerTab: 'diagnostics', diag: null, diagBusy: false,
@@ -834,6 +834,14 @@
   }
 
   function icon(kind) { return ICONS[kind] || ''; }
+  function attachIcons(root) {
+    // Keep repeated data URIs out of the HTML parser. Set the same local
+    // images synchronously before layout measurements or showing a turn.
+    for (const img of root.querySelectorAll('img[data-panel-icon]')) {
+      img.src = icon(img.dataset.panelIcon);
+      img.removeAttribute('data-panel-icon');
+    }
+  }
   function executorLabel(exec) { return EXECUTOR_LABEL[exec] || 'Codex'; }
   function modelDisplay(exec, model) {
     if (!model) return exec === 'dsh' ? '跟随配置' : '跟随配置';
@@ -882,6 +890,53 @@
     const sessions = (state.data && state.data.sessions) || [];
     return sessions.find((s) => s.session_id === state.sessionId) || null;
   }
+  function turnSessionId(key) {
+    try {
+      const value = JSON.parse(key);
+      return Array.isArray(value) ? String(value[0] || '') : '';
+    } catch (_) { return ''; }
+  }
+  function cacheKeySessionId(key) {
+    const end = String(key).lastIndexOf(']');
+    return end < 0 ? '' : turnSessionId(String(key).slice(0, end + 1));
+  }
+  function commandTurnKey(value) {
+    const end = String(value).indexOf(']:');
+    return end < 0 ? '' : String(value).slice(0, end + 1);
+  }
+  function touchCacheSession(sessionId) {
+    if (!sessionId) return;
+    for (const value of state.cacheSessions.values()) state.cacheTick = Math.max(state.cacheTick || 0, Number(value) || 0);
+    state.cacheSessions.set(sessionId, ++state.cacheTick);
+  }
+  function prunePanelCaches(activeSessionId, maxSessions = 6) {
+    touchCacheSession(activeSessionId);
+    const keep = new Set([...state.cacheSessions.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, maxSessions)
+      .map(([id]) => id));
+    for (const [key] of state.historyPages) {
+      if (!keep.has(turnSessionId(key))) state.historyPages.delete(key);
+    }
+    for (const [key] of state.fullText) {
+      if (!keep.has(cacheKeySessionId(key))) state.fullText.delete(key);
+    }
+    for (const [key] of state.eventLimit) {
+      if (!keep.has(turnSessionId(key))) state.eventLimit.delete(key);
+    }
+    for (const [key] of state.turnSig) {
+      if (!keep.has(turnSessionId(key))) state.turnSig.delete(key);
+    }
+    for (const key of [...state.openExec]) {
+      if (!keep.has(turnSessionId(key))) state.openExec.delete(key);
+    }
+    for (const key of [...state.openCmd]) {
+      if (!keep.has(turnSessionId(commandTurnKey(key)))) state.openCmd.delete(key);
+    }
+    for (const id of state.cacheSessions.keys()) {
+      if (!keep.has(id)) state.cacheSessions.delete(id);
+    }
+  }
   function visibleSessions() {
     const list = (state.data && state.data.sessions) || [];
     if (state.query) return list;
@@ -924,7 +979,9 @@
   }
   const CODE_KEYWORDS = new Set(('async await break case catch class const continue def default delete elif else except export extends false finally for from function if import in instanceof lambda let new none not null of or pass return static super switch this throw true try type typeof undefined var while with yield true false select from where insert update delete join on as group order by limit param function foreach in echo set if else elseif return powershell get-content get-childitem rg python node npm const let var function'.split(' ')));
   let copySeq = 0;
-  const copyStore = new Map();
+  // A visible block can outlive its Markdown cache entry. Removed blocks
+  // must not keep every code snippet ever displayed by this panel alive.
+  const copyStore = new WeakMap();
   function highlightPlainCode(part) {
     return esc(part).replace(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g, (m, word) =>
       CODE_KEYWORDS.has(word.toLowerCase()) ? `<span class="hl-keyword">${word}</span>` : m);
@@ -947,12 +1004,12 @@
     }
     return out + highlightPlainCode(code.slice(last));
   }
-  function copyButton(raw) {
+  function copyButton(raw, copies) {
     const id = 'copy-' + (++copySeq);
-    copyStore.set(id, String(raw || ''));
+    copies.set(id, String(raw || ''));
     return `<button class="copy-code" type="button" data-action="copy-code" data-copy-id="${id}">复制</button>`;
   }
-  function renderDiff(raw) {
+  function renderDiff(raw, copies) {
     const lines = String(raw || '').replace(/\r\n?/g, '\n').split('\n');
     const body = lines.map((line) => {
       let cls = '';
@@ -962,7 +1019,7 @@
       else if (line.startsWith('-')) cls = 'diff-del';
       return `<span class="diff-line ${cls}">${line ? esc(line) : ' '}</span>`;
     }).join('');
-    return `<div class="diff-block"><div class="code-head"><span>diff</span>${copyButton(raw)}</div><div class="diff-lines">${body}</div></div>`;
+    return `<div class="diff-block"><div class="code-head"><span>diff</span>${copyButton(raw, copies)}</div><div class="diff-lines">${body}</div></div>`;
   }
   function parseListHtml(listLines) {
     const root = { indent: -1, ordered: false, children: [] };
@@ -1000,7 +1057,7 @@
     }
     return groups.map((g) => g.ordered ? `<ol>${renderNodes(g.items)}</ol>` : `<ul>${renderNodes(g.items)}</ul>`).join('');
   }
-  function markdownToHtml(source) {
+  function markdownToHtml(source, copies) {
     if (!source) return '';
     const lines = String(source).replace(/\r\n?/g, '\n').split('\n');
     const out = [];
@@ -1016,8 +1073,8 @@
         if (i < lines.length) i++;
         const raw = buf.join('\n');
         const looksDiff = lang.toLowerCase() === 'diff' || /^diff --git /m.test(raw) || (/^@@ /m.test(raw) && /^[+-](?![+-])/m.test(raw));
-        if (looksDiff) out.push(renderDiff(raw));
-        else out.push(`<div class="code-block"><div class="code-head"><span>${esc(lang || 'text')}</span>${copyButton(raw)}</div><pre><code${lang ? ` class="lang-${escAttr(lang)}"` : ''}>${highlightCode(raw, lang)}</code></pre></div>`);
+        if (looksDiff) out.push(renderDiff(raw, copies));
+        else out.push(`<div class="code-block"><div class="code-head"><span>${esc(lang || 'text')}</span>${copyButton(raw, copies)}</div><pre><code${lang ? ` class="lang-${escAttr(lang)}"` : ''}>${highlightCode(raw, lang)}</code></pre></div>`);
         continue;
       }
       if (!line.trim()) { i++; continue; }
@@ -1034,7 +1091,7 @@
       if (/^\s*>\s?/.test(line)) {
         const buf = [];
         while (i < lines.length && /^\s*>\s?/.test(lines[i])) { buf.push(lines[i].replace(/^\s*>\s?/, '')); i++; }
-        out.push(`<blockquote>${markdownToHtml(buf.join('\n'))}</blockquote>`);
+        out.push(`<blockquote>${markdownToHtml(buf.join('\n'), copies)}</blockquote>`);
         continue;
       }
       if (/^(\s*)([-*+]|\d+[.)])\s+/.test(line)) {
@@ -1059,16 +1116,18 @@
     for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
     return (h >>> 0).toString(36);
   }
-  function cachedMarkdown(source) {
+  function cachedMarkdown(source, block) {
     const text = String(source || '');
     const key = text.length + ':' + hashText(text);
-    let html = state.mdCache.get(key);
-    if (html === undefined) {
-      html = markdownToHtml(text);
+    let entry = state.mdCache.get(key);
+    if (entry === undefined) {
+      const copies = new Map();
+      entry = { html: markdownToHtml(text, copies), copies };
       if (state.mdCache.size >= 80) state.mdCache.delete(state.mdCache.keys().next().value);
-      state.mdCache.set(key, html);
+      state.mdCache.set(key, entry);
     }
-    return html;
+    if (entry.copies.size) copyStore.set(block, entry.copies);
+    return entry.html;
   }
 
   /* state fetching */
@@ -1125,14 +1184,15 @@
       for (const s of data.sessions) {
         if (s.conversation_id && !state.knownConvs.has(s.conversation_id)) state.knownConvs.set(s.conversation_id, s.project || baseName(s.cwd) || 'Monitor');
       }
-      if (EMBEDDED) {
+      const respConv = data.conversation_id || (data.context && data.context.conversation_id) || (data.sessions[0] && data.sessions[0].conversation_id) || '';
+      if (respConv && (!state.conversationId || opts.resetConversation)) state.conversationId = respConv;
+      state.dataConv = data.conversation_id || state.conversationId;
+      if (EMBEDDED && state.dataConv === state.conversationId) {
         const ctxKeys = ['conversation_id', 'next_codex_speed', 'next_codex_effort', 'dsh_model_policy', 'default_dsh_model', 'next_dsh_effort', 'dsh_allow_subagents', 'codex_model_policy', 'model_policy_managed', 'default_codex_model', 'route_executor', 'default_executor', 'workspace_mode', 'default_workspace_mode', 'dsh_options', 'dsh_defaults', 'global_defaults', 'pending_choice', 'executors', 'configured_fast', 'new_chat_defaults', 'write_sandbox', 'approval_mode', 'approval_timeout_s', 'approval_timeout_action', 'dispatch_enabled', 'permission_mode'];
         const ctx = {};
         for (const k of ctxKeys) if (k in data) ctx[k] = data[k];
         if (Object.keys(ctx).length) { state.context = { ...(state.context || {}), ...ctx }; state.contextConv = state.conversationId; }
       }
-      const respConv = data.conversation_id || (data.context && data.context.conversation_id) || (data.sessions[0] && data.sessions[0].conversation_id) || '';
-      if (respConv && (!state.conversationId || opts.resetConversation)) state.conversationId = respConv;
       const sessions = data.sessions || [];
       const inConv = sessions.filter((s) => (s.conversation_id || '') === state.conversationId);
       let picked = '';
@@ -1142,6 +1202,7 @@
       const changedSession = picked && picked !== state.sessionId;
       if (changedSession) {
         state.sessionId = picked;
+        prunePanelCaches(state.sessionId);
         const pickedSession = sessions.find((s) => s.session_id === picked);
         if (pickedSession) { state.groupOpen.set(groupKeyFor(pickedSession), true); saveGroupState(); }
       }
@@ -1158,7 +1219,7 @@
       if (!state.context || state.contextConv !== state.conversationId) loadContext();
       else maybeRefreshContext();
     } catch (err) {
-      if (err && err.name === 'AbortError') return;
+      if (seq !== state.requestSeq || (err && err.name === 'AbortError')) return;
       state.loading = false;
       state.error = String((err && err.message) || err || '请求失败');
       document.getElementById('app').classList.add('offline-mode');
@@ -1182,7 +1243,7 @@
     const cid = state.conversationId || '';
     if (EMBEDDED) {
       // Embedded get_codex_state already includes the panel context fields.
-      if (state.data) {
+      if (state.data && state.dataConv === cid) {
         const data = state.data;
         const ctxKeys = ['conversation_id', 'next_codex_speed', 'next_codex_effort', 'dsh_model_policy', 'default_dsh_model', 'next_dsh_effort', 'dsh_allow_subagents', 'codex_model_policy', 'model_policy_managed', 'default_codex_model', 'route_executor', 'default_executor', 'workspace_mode', 'default_workspace_mode', 'dsh_options', 'dsh_defaults', 'global_defaults', 'pending_choice', 'executors', 'configured_fast', 'new_chat_defaults', 'write_sandbox', 'approval_mode', 'approval_timeout_s', 'approval_timeout_action', 'dispatch_enabled', 'permission_mode'];
         const ctx = {};
@@ -1199,7 +1260,10 @@
       }
       return;
     }
-    if (contextBusy && !opts.force) return;
+    if (contextBusy && state.contextRequestConversation === cid && !opts.force) return;
+    const requestSeq = (state.contextRequestSeq || 0) + 1;
+    state.contextRequestSeq = requestSeq;
+    state.contextRequestConversation = cid;
     contextBusy = true;
     try {
       const params = new URLSearchParams();
@@ -1207,6 +1271,7 @@
       const res = await fetch('/api/panel-context' + (params.toString() ? '?' + params.toString() : ''), { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok || data.error) throw new Error(data.error || ('HTTP ' + res.status));
+      if (requestSeq !== state.contextRequestSeq || state.conversationId !== cid) return;
       const json = JSON.stringify(data);
       const changed = json !== state.contextJson;
       state.context = data;
@@ -1220,9 +1285,9 @@
       }
     } catch (err) {
       // panel-context is an enhancement; keep rendering state-driven controls usable.
-      state.context = state.context || {};
+      if (requestSeq === state.contextRequestSeq && state.conversationId === cid) state.context = state.context || {};
     } finally {
-      contextBusy = false;
+      if (requestSeq === state.contextRequestSeq) contextBusy = false;
     }
   }
 
@@ -1240,38 +1305,48 @@
   }
   async function loadModels(exec, opts = {}) {
     const force = !!opts.force;
+    const cid = state.conversationId || '';
     const hasCache = Array.isArray(state.models[exec]);
-    if (!force && hasCache && Date.now() - (state.modelsAt[exec] || 0) < MODELS_TTL_MS) {
+    if (!force && hasCache && state.modelsConv[exec] === cid
+        && Date.now() - (state.modelsAt[exec] || 0) < MODELS_TTL_MS) {
       if (state.menuOpen === 'model') renderModelMenu();
       return;
     }
-    if (state.modelsLoading[exec]) {
+    if (state.modelsLoading[exec] && state.modelsConv[exec] === cid) {
       if (state.modelsPromises && state.modelsPromises[exec]) await state.modelsPromises[exec];
       return;
     }
+    const requestSeq = (state.modelsRequestSeq[exec] || 0) + 1;
+    state.modelsRequestSeq[exec] = requestSeq;
     state.modelsLoading[exec] = true;
+    state.modelsConv[exec] = cid;
     if (state.menuOpen === 'model') renderModelMenu();
     const task = (async () => {
       try {
         if (EMBEDDED) {
-          const result = await callHostTool(exec === 'dsh' ? 'list_dsh_models' : 'list_codex_models', { conversation_id: state.conversationId || '' }, 30000);
+          const result = await callHostTool(exec === 'dsh' ? 'list_dsh_models' : 'list_codex_models', { conversation_id: cid }, 30000);
           const rows = (result.structuredContent && result.structuredContent.models) || [];
-          if (Array.isArray(rows)) { state.models[exec] = filterModels(exec, rows); state.modelsAt[exec] = Date.now(); }
+          if (Array.isArray(rows) && requestSeq === state.modelsRequestSeq[exec] && state.conversationId === cid) {
+            state.models[exec] = filterModels(exec, rows); state.modelsAt[exec] = Date.now();
+          }
         } else {
           const params = new URLSearchParams({ executor: exec });
-          if (state.conversationId) params.set('conversation_id', state.conversationId);
+          if (cid) params.set('conversation_id', cid);
           const res = await fetch('/api/models?' + params.toString(), { cache: 'no-store' });
           const data = await res.json();
-          if (res.ok && Array.isArray(data.models)) { state.models[exec] = filterModels(exec, data.models); state.modelsAt[exec] = Date.now(); }
+          if (res.ok && Array.isArray(data.models) && requestSeq === state.modelsRequestSeq[exec] && state.conversationId === cid) {
+            state.models[exec] = filterModels(exec, data.models); state.modelsAt[exec] = Date.now();
+          }
         }
       } catch (_) {}
+      if (requestSeq !== state.modelsRequestSeq[exec]) return;
       state.modelsLoading[exec] = false;
       if (state.menuOpen === 'model') renderModelMenu();
     })();
     state.modelsPromises = state.modelsPromises || {};
     state.modelsPromises[exec] = task;
     await task;
-    delete state.modelsPromises[exec];
+    if (requestSeq === state.modelsRequestSeq[exec]) delete state.modelsPromises[exec];
   }
 
   async function postAction(suffix, action, payload) {
@@ -1386,6 +1461,13 @@
         const r = await callHostTool('clear_project_records', { project_key: p.project_key, confirmation: p.confirmation || '' });
         return r.structuredContent || { ok: true };
       }
+      if (action === 'export') {
+        const r = await callHostTool('export_monitor_logs', {
+          conversation_id: p.conversation_id || '', dispatch_id: p.dispatch_id || '',
+          raw: !!p.raw, expected_session_id: p.expected_session_id || ''
+        }, 120000);
+        return r.structuredContent || {};
+      }
       const map = {
         stop: ['cancel_monitor_dispatch', p],
         continue: ['continue_monitor_dispatch', p],
@@ -1465,10 +1547,10 @@
     const item = (s) => {
       const status = s.status || (latestTurn(s) || {}).status || 'completed';
       const exec = s.executor || (latestTurn(s) || {}).executor || 'codex';
-      const tagIcon = exec === 'dsh' ? ICONS.dsh : ICONS.codex;
+      const tagIcon = exec === 'dsh' ? 'dsh' : 'codex';
       return `<button class="session ${s.session_id === state.sessionId ? 'active' : ''}" type="button" data-action="select-session" data-session="${escAttr(s.session_id)}" data-conv="${escAttr(s.conversation_id || '')}">
         <div class="session-title"><i class="dot ${dotClass(status)}"></i><span>${esc(sessionTitle(s))}</span></div>
-        <div class="session-meta"><span class="mini-tag"><img src="${tagIcon}" alt="">${exec === 'dsh' ? 'DSH' : 'Codex'}</span><span>${esc(sessionMeta(s))}</span></div>
+        <div class="session-meta"><span class="mini-tag"><img data-panel-icon="${tagIcon}" alt="">${exec === 'dsh' ? 'DSH' : 'Codex'}</span><span>${esc(sessionMeta(s))}</span></div>
       </button>`;
     };
     const folderIcon = '<svg class="proj-folder" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5A1.5 1.5 0 0 1 4 3.5h4l2 2h6A1.5 1.5 0 0 1 17.5 7v8a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 15Z"/></svg>';
@@ -1491,6 +1573,7 @@
       html += `<div class="rail-group">${groups.length ? groups.map((g) => renderGroup(g, false)).join('') : '<div class="rail-empty">还没有任务。由 Antigravity 发起派单后会按项目显示在这里。</div>'}</div>`;
     }
     scroll.innerHTML = html;
+    attachIcons(scroll);
     const heading = $('#railHeading'); if (heading) heading.textContent = search ? '搜索结果' : '项目对话';
     $('#taskCount').textContent = String(search ? sessions.length : groups.length);
     $('#subTaskCount').textContent = String(currentSessions.length);
@@ -1657,18 +1740,25 @@
   }
   function renderEvents(turn, key, sessionId) {
     const base = turn.events || [];
-    const older = state.historyEvents.get(key) || [];
-    const allEvents = [...older, ...base];
+    const baseStart = Math.max(0, Number(turn.omitted_events) || 0);
+    const pages = state.historyPages.get(key) || [];
+    // Follow contiguous coverage back from the live tail. A page starting at
+    // zero may still have a gap between it and a later snapshot.
+    let cursor = baseStart, historyCount = 0;
+    for (let i = pages.length - 1; i >= 0; i--) {
+      const page = pages[i];
+      if (page.start >= baseStart) continue;
+      if (page.end >= cursor) cursor = Math.min(cursor, page.start);
+      historyCount += Math.min(page.events.length, baseStart - page.start);
+    }
     const windowSize = state.eventLimit.get(key) || 120;
-    const startIdx = Math.max(0, allEvents.length - windowSize);
-    const events = allEvents.slice(startIdx);
+    const startIdx = Math.max(0, historyCount + base.length - windowSize);
     const rows = [];
     let windowBtn = '';
     if (startIdx > 0) {
-      windowBtn = `<button class="load-more-btn" type="button" data-action="expand-events" data-turn-key="${escAttr(key)}">↑ 显示更早的 ${startIdx} 条事件（已显示最近 ${events.length} 条）</button>`;
+      windowBtn = `<button class="load-more-btn" type="button" data-action="expand-events" data-turn-key="${escAttr(key)}">↑ 显示更早的 ${startIdx} 条事件（已显示最近 ${windowSize} 条）</button>`;
     }
-    events.forEach((ev, localIdx) => {
-      const idx = startIdx + localIdx;
+    function renderEvent(ev, idx) {
       const kind = ev.kind || ev.type || '';
       if (kind === 'file_change' || Array.isArray(ev.changes)) {
         const changes = Array.isArray(ev.changes) ? ev.changes : [];
@@ -1695,13 +1785,19 @@
         return;
       }
       if (ev.text) rows.push(`<div class="commentary"><span class="bubble-icon">✦</span><span>${inlineMd(String(ev.text))}</span></div>`);
-    });
-    const omitted = Number(turn.omitted_events || 0);
-    const storedCursor = state.historyCursor.get(key);
-    const cursor = storedCursor !== undefined ? storedCursor : omitted;
+    }
+    // Keep the current snapshot authoritative over overlapping history.
+    let skip = startIdx;
+    for (const page of pages) {
+      if (page.start >= baseStart) break;
+      const count = Math.min(page.events.length, baseStart - page.start);
+      for (let i = skip; i < count; i++) renderEvent(page.events[i], page.start + i);
+      skip = Math.max(0, skip - count);
+    }
+    for (let i = skip; i < base.length; i++) renderEvent(base[i], baseStart + i);
     let historyBtn = '';
     if (cursor > 0) {
-      historyBtn = `<button class="load-more-btn" type="button" data-action="load-history" data-turn-key="${escAttr(key)}" data-session-id="${escAttr(sessionId || '')}" data-dispatch-id="${escAttr(turn.dispatch_id || '')}" data-turn-id="${escAttr(turn.turn_id || '')}" data-before="${cursor}">↑ 加载更早事件（剩余 ${cursor} 条）</button>`;
+      historyBtn = `<button class="load-more-btn" type="button" data-action="load-history" data-turn-key="${escAttr(key)}" data-session-id="${escAttr(sessionId || '')}" data-dispatch-id="${escAttr(turn.dispatch_id || '')}" data-turn-id="${escAttr(turn.turn_id || '')}" data-before="${cursor}">↑ 加载更早事件（剩余 ${baseStart - historyCount} 条）</button>`;
     }
     if (!rows.length && !historyBtn && !windowBtn) return '<div class="exec-note">本轮没有记录到工具调用或过程事件。</div>';
     return `${windowBtn}${historyBtn}${rows.join('')}`;
@@ -1796,10 +1892,19 @@
     return `<div class="retry-box ${rs === 'dead_letter' ? 'dead' : ''}"><div class="retry-line"><b>重试 / 死信</b>${parts.map((p) => `<span>${esc(p)}</span>`).join('<span>·</span>')}${stateBit}</div>${turn.last_error ? `<div class="retry-error">${esc(turn.last_error)}</div>` : ''}${canAct ? `<div class="retry-actions"><button class="turn-action-btn" type="button" data-action="retry-job" data-dispatch-id="${escAttr(turn.dispatch_id || '')}">立即重试</button><button class="turn-action-btn" type="button" data-action="abandon-job" data-dispatch-id="${escAttr(turn.dispatch_id || '')}">放弃</button></div>` : ''}</div>`;
   }
 
-  function renderTurn(turn, idx, sessionId) {
+  function fullTextFor(turn, key, field) {
+    if (!state.fullText.size) return;
+    const id = key + ':' + field;
+    const entry = state.fullText.get(id);
+    if (!entry) return;
+    if (entry.revision === turn[field + '_revision']) return entry.text;
+    // A refreshed snapshot can also contain the whole field without a revision.
+    state.fullText.delete(id);
+  }
+  function renderTurn(turn, idx, sessionId, block, key = turnKeyOf(turn, idx, sessionId)) {
     const exec = turn.executor || 'codex';
+    const avatar = exec === 'dsh' ? 'dsh' : 'codex';
     const status = statusClass(turn.status || 'completed');
-    const key = turn.turn_id || turn.dispatch_id || `turn-${idx}`;
     const model = turn.model || (exec === 'dsh' ? 'deepseek-flash' : '跟随配置');
     const eff = turn.effort || '';
     const speedText = exec === 'codex' && turn.codex_speed === 'fast' ? '⚡ Fast' : '';
@@ -1814,8 +1919,8 @@
     const statusPill = `<span class="status-pill ${status}">${status === 'completed' ? '✓ ' : status === 'aborted' ? '已中止' : status === 'failed' ? '失败' : '执行中'}</span>`;
     const attemptTag = Number(turn.attempt_count) > 1 ? `<span class="retry-tag ${turn.retry_state === 'dead_letter' ? 'dead' : ''}" title="第 ${Number(turn.attempt_count)}/${Number(turn.max_attempts || 3)} 次尝试">↻ ${Number(turn.attempt_count)}/${Number(turn.max_attempts || 3)}</span>` : '';
     const retryHtml = renderRetryInfo(turn);
-    const promptFull = state.fullText.get(`${sessionId}:${key}:prompt`);
-    const finalFull = state.fullText.get(`${sessionId}:${key}:final_message`);
+    const promptFull = fullTextFor(turn, key, 'prompt');
+    const finalFull = fullTextFor(turn, key, 'final_message');
     const promptText = promptFull !== undefined ? promptFull : (turn.prompt || '');
     const finalMessage = finalFull !== undefined ? finalFull : (turn.final_message || '');
     const promptClipped = !!turn.prompt_revision && promptFull === undefined;
@@ -1827,15 +1932,15 @@
     actions += renderCompactAction(turn, sessionId, key);
     const actionsHtml = actions ? `<div class="turn-actions">${actions}</div>` : '';
     let finalHtml = '';
-    if (finalMessage) finalHtml = `<div class="final-card"><div class="md-body">${cachedMarkdown(finalMessage)}</div>${renderFiles(turn)}</div>`;
+    if (finalMessage) finalHtml = `<div class="final-card"><div class="md-body">${cachedMarkdown(finalMessage, block)}</div>${renderFiles(turn)}</div>`;
     else if (status === 'aborted' || status === 'failed' || status === 'cancelled') finalHtml = `<div class="turn-note">本轮${status === 'failed' ? '执行失败' : '已中止'}，未生成最终回复。${active ? '' : '可点击上方「展开」查看已完成的过程记录。'}</div>`;
     else if (status === 'running' || status === 'pending' || status === 'queued') finalHtml = '';
     else finalHtml = `<div class="loading-line">本轮没有返回文本内容。</div>`;
     const questionHtml = renderQuestionCard(turn, key, sessionId);
     const prompt = promptText ? `<div class="user-bubble">${esc(promptText)}</div>` : '';
     return `${prompt}
-      <div class="reply-row ${exec === 'dsh' ? 'dsh' : 'codex'}">
-        <img class="reply-avatar ${exec === 'dsh' ? 'dsh' : 'codex'}" src="${exec === 'dsh' ? ICONS.dsh : ICONS.codex}" alt="${esc(executorLabel(exec))}">
+      <div class="reply-row ${avatar}">
+        <img class="reply-avatar ${avatar}" data-panel-icon="${avatar}" alt="${esc(executorLabel(exec))}">
         <div class="reply-body">
           <div class="reply-head"><b>${exec === 'dsh' ? 'DeepSeek' : 'Codex'}</b><span class="muted">${esc(modelDisplay(exec, model))} · ${esc(effortLabel(eff))}</span>${speedText ? `<span class="bolt">⚡</span>` : ''}${team}${attemptTag}${statusPill}</div>
           ${tokensLine ? `<div class="reply-meta"><span class="tri">▸</span>${esc(tokensLine)}</div>` : ''}
@@ -1854,22 +1959,28 @@
       </div>`;
   }
 
-  function turnKeyOf(turn, idx) { return turn.turn_id || turn.dispatch_id || `turn-${idx}`; }
+  // Old rollouts use local IDs such as "turn-1". Keep the native IDs in
+  // requests, but scope all view state to this particular run of the turn.
+  function turnKeyOf(turn, idx, sessionId) {
+    const id = turn.turn_id || turn.dispatch_id || idx;
+    return JSON.stringify([sessionId, id, turn.dispatch_id || '', turn.attempt_count || 0]);
+  }
   function findTurnByKey(key) {
     const sess = currentSession(); if (!sess) return null;
     const turns = sess.turns || [];
     for (let idx = 0; idx < turns.length; idx++) {
-      if (turnKeyOf(turns[idx], idx) === key) return { turn: turns[idx], idx, sessionId: sess.session_id };
+      if (turnKeyOf(turns[idx], idx, sess.session_id) === key) return { turn: turns[idx], idx, sessionId: sess.session_id };
     }
     return null;
   }
   function turnRenderSig(turn, key, sessionId) {
     const cmdOpen = [...state.openCmd].filter((k) => k.startsWith(key + ':')).sort().join(',');
     const qErr = state.questionError && String(state.questionError.key || '').startsWith((turn.dispatch_id || '') + ':') ? state.questionError.message : '';
-    const older = state.historyEvents.get(key);
-    return hashText(JSON.stringify(turn)) + '|' + (older ? older.length : -1)
-      + '|' + (state.fullText.has(`${sessionId}:${key}:prompt`) ? 'P' : '')
-      + '|' + (state.fullText.has(`${sessionId}:${key}:final_message`) ? 'F' : '')
+    const pages = state.historyPages.get(key) || [];
+    const pageSize = pages.reduce((n, page) => n + page.events.length, 0);
+    return hashText(JSON.stringify(turn)) + '|' + pageSize
+      + '|' + (fullTextFor(turn, key, 'prompt') !== undefined ? 'P' : '')
+      + '|' + (fullTextFor(turn, key, 'final_message') !== undefined ? 'F' : '')
       + '|' + cmdOpen + '|' + (state.eventLimit.get(key) || 0) + '|' + qErr
       + '|' + (state.openExec.has(key) ? 'O' : 'C');
   }
@@ -1915,7 +2026,8 @@
     wrapper.className = 'turn-block';
     wrapper.dataset.turnKey = key;
     if (idx) { const divider = document.createElement('div'); divider.className = 'turn-divider'; wrapper.appendChild(divider); }
-    wrapper.insertAdjacentHTML('beforeend', renderTurn(turn, idx, sessionId));
+    wrapper.insertAdjacentHTML('beforeend', renderTurn(turn, idx, sessionId, wrapper, key));
+    attachIcons(wrapper);
     return wrapper;
   }
   function replaceTurnBlock(oldBlock, turn, idx, key, sessionId) {
@@ -1954,7 +2066,7 @@
       clearFeedForState(`<div class="feed-empty"><b>${esc(sessionTitle(sess))}</b><small>该任务暂时没有可展示的轮次。</small></div>`);
       return;
     }
-    const keys = turns.map((t, i) => turnKeyOf(t, i));
+    const keys = turns.map((t, i) => turnKeyOf(t, i, sess.session_id));
     const existingBlocks = Array.from(feed.querySelectorAll(':scope > .turn-block'));
     const domKeys = existingBlocks.map((b) => b.dataset.turnKey);
     const sameShape = feed.dataset.mode === 'turns' && feed.dataset.session === sess.session_id
@@ -1966,7 +2078,7 @@
       turns.forEach((t, idx) => {
         const key = keys[idx];
         frag.appendChild(buildTurnBlock(t, idx, key, sess.session_id));
-        state.turnSig.set(`${sess.session_id}::${key}`, turnRenderSig(t, key, sess.session_id));
+        state.turnSig.set(key, turnRenderSig(t, key, sess.session_id));
       });
       feed.innerHTML = '';
       feed.dataset.mode = 'turns';
@@ -1977,11 +2089,10 @@
     } else {
       turns.forEach((t, idx) => {
         const key = keys[idx];
-        const sigKey = `${sess.session_id}::${key}`;
         const sig = turnRenderSig(t, key, sess.session_id);
-        if (state.turnSig.get(sigKey) === sig) return;
+        if (state.turnSig.get(key) === sig) return;
         replaceTurnBlock(existingBlocks[idx], t, idx, key, sess.session_id);
-        state.turnSig.set(sigKey, sig);
+        state.turnSig.set(key, sig);
         changed = true;
       });
     }
@@ -2047,7 +2158,10 @@
     const s = ((state.data && state.data.sessions) || []).find((item) => item.session_id === sessionId);
     if (!s) return;
     const title = sessionTitle(s) || '任务记录';
-    menu.innerHTML = `<div class="menu-label">${esc(title.length > 24 ? title.slice(0, 24) + '…' : title)}</div><button class="more-item danger" type="button" role="menuitem" data-action="delete-session-ctx" data-session="${escAttr(sessionId)}" data-conv="${escAttr(conversationId || '')}">⌫ 删除任务记录…</button>`;
+    const exportDispatch = (s.dispatch_ids && s.dispatch_ids[0]) || ((s.turns || []).find((t) => t.dispatch_id) || {}).dispatch_id || '';
+    const exportItem = exportDispatch && (conversationId || s.conversation_id)
+      ? `<button class="more-item" type="button" role="menuitem" data-action="export-dialog" data-export-scope="session" data-dispatch="${escAttr(exportDispatch)}" data-conv="${escAttr(conversationId || s.conversation_id || '')}">⤓ 导出完整子会话 ZIP…</button>` : '';
+    menu.innerHTML = `<div class="menu-label">${esc(title.length > 24 ? title.slice(0, 24) + '…' : title)}</div>${exportItem}<button class="more-item danger" type="button" role="menuitem" data-action="delete-session-ctx" data-session="${escAttr(sessionId)}" data-conv="${escAttr(conversationId || '')}">⌫ 删除任务记录…</button>`;
     menu.style.left = '0px'; menu.style.top = '0px'; menu.hidden = false;
     const rect = menu.getBoundingClientRect();
     menu.style.left = Math.max(4, Math.min(x, window.innerWidth - rect.width - 4)) + 'px';
@@ -2124,7 +2238,7 @@
         const id = row.model || row.model_id || '';
         const disabled = exec === 'dsh' && row.configured === false;
         const selected = exec === 'codex' ? (currentModel || '') === id : (currentModel || '') === id;
-        html += `<button class="menu-item ${selected ? 'selected' : ''} ${disabled ? 'disabled' : ''}" type="button" ${disabled ? 'disabled' : ''} data-action="choose-model" data-model="${escAttr(id)}" data-policy="${exec === 'dsh' ? '' : 'allow_override'}"><img class="menu-orb-img" src="${exec === 'dsh' ? ICONS.dsh : ICONS.gpt}" alt=""><div><b>${esc(row.displayName || modelDisplay(exec, id))}</b><small>${esc(id)}${row.configured === false ? ' · 未配置' : ''}</small></div>${selected ? '<span class="menu-check">✓</span>' : ''}</button>`;
+        html += `<button class="menu-item ${selected ? 'selected' : ''} ${disabled ? 'disabled' : ''}" type="button" ${disabled ? 'disabled' : ''} data-action="choose-model" data-model="${escAttr(id)}" data-policy="${exec === 'dsh' ? '' : 'allow_override'}"><img class="menu-orb-img" data-panel-icon="${exec === 'dsh' ? 'dsh' : 'gpt'}" alt=""><div><b>${esc(row.displayName || modelDisplay(exec, id))}</b><small>${esc(id)}${row.configured === false ? ' · 未配置' : ''}</small></div>${selected ? '<span class="menu-check">✓</span>' : ''}</button>`;
       }
     }
     html += `<div class="menu-divider"></div><div class="menu-label">推理档位</div><div class="effort-grid">`;
@@ -2145,6 +2259,7 @@
     html += `<div class="menu-divider"></div><button class="menu-item" type="button" data-action="refresh-models"><span class="menu-orb">↻</span><div><b>刷新模型目录</b><small>${state.modelsLoading[exec] ? '正在刷新…' : '重新读取本机可用模型'}</small></div></button>`;
     html += `<div class="menu-footer">模型与档位仅作用于当前 Antigravity 对话</div>`;
     menu.innerHTML = html;
+    attachIcons(menu);
     if (!menu.hidden) positionPopup(menu, $('#modelChip'));
   }
   function renderSpeedMenu() {
@@ -2795,16 +2910,34 @@
       toast('提交失败：' + (err.message || err), true);
     }
   }
+  // Store sorted, non-overlapping ranges. Keep the first copy of each
+  // historical event, even if a later page spans several existing ranges.
+  function mergeHistoryPage(pages, start, end, events) {
+    const merged = [];
+    let next = start;
+    function addUntil(stop) {
+      if (next < stop) merged.push({ start: next, end: stop, events: events.slice(next - start, stop - start) });
+    }
+    for (const page of pages) {
+      addUntil(Math.min(end, page.start));
+      merged.push(page);
+      next = Math.max(next, page.end);
+    }
+    addUntil(end);
+    return merged;
+  }
   async function loadEarlierEvents(btn) {
     const d = btn.dataset; const before = Number(d.before || 0);
     if (!before || !d.turnKey) return;
+    const conversation = state.conversationId;
+    const label = btn.textContent;
     btn.disabled = true; btn.textContent = '正在加载更早事件…';
     try {
       let page;
       if (EMBEDDED) {
         await ensureBridge();
         const res = await callHostTool('get_monitor_events', {
-          session_id: d.sessionId, turn_id: d.turnId, before, conversation_id: state.conversationId || '',
+          session_id: d.sessionId, turn_id: d.turnId, before, conversation_id: conversation,
           all_history: true, dispatch_id: d.dispatchId
         }, 30000);
         page = res.structuredContent || {};
@@ -2814,22 +2947,28 @@
         if (!res.ok) throw new Error('HTTP ' + res.status);
         page = await res.json();
       }
+      if (state.conversationId !== conversation || !findTurnByKey(d.turnKey)) return;
       if (page.error) throw new Error(page.error);
       const events = Array.isArray(page.events) ? page.events : [];
-      const prev = state.historyEvents.get(d.turnKey) || [];
-      state.historyEvents.set(d.turnKey, [...events, ...prev]);
-      state.historyCursor.set(d.turnKey, Number.isFinite(Number(page.start)) ? Number(page.start) : 0);
+      const pages = state.historyPages.get(d.turnKey) || [];
+      const start = Math.max(0, Number.isFinite(Number(page.start)) ? Number(page.start) : before - events.length);
+      const end = Number.isFinite(Number(page.end)) ? Number(page.end) : before;
+      state.historyPages.set(d.turnKey, mergeHistoryPage(pages, start, end, events));
       state.eventLimit.set(d.turnKey, (state.eventLimit.get(d.turnKey) || 120) + events.length);
-      state.openExec.add(d.turnKey);
       renderFeed({ scrollBottom: false });
       toast(events.length ? `已加载 ${events.length} 条更早事件` : '没有更早事件');
     } catch (err) {
-      toast('加载历史失败：' + (err.message || err), true);
-      renderFeed({ scrollBottom: false });
+      if (state.conversationId === conversation && findTurnByKey(d.turnKey)) toast('加载历史失败：' + (err.message || err), true);
+    } finally {
+      btn.disabled = false; btn.textContent = label;
     }
   }
   async function loadFullText(btn) {
     const d = btn.dataset; let start = 0; const pieces = [];
+    const conversation = state.conversationId;
+    const current = () => state.conversationId === conversation && d.revision &&
+      findTurnByKey(d.turnKey)?.turn[d.textField + '_revision'] === d.revision;
+    const label = btn.textContent;
     btn.disabled = true; btn.textContent = '正在加载完整内容…';
     try {
       for (let guard = 0; guard < 300; guard++) {
@@ -2838,7 +2977,7 @@
           await ensureBridge();
           const res = await callHostTool('get_monitor_text', {
             session_id: d.sessionId, turn_id: d.turnId, field: d.textField, revision: d.revision, start,
-            conversation_id: state.conversationId || '', all_history: true, dispatch_id: d.dispatchId
+            conversation_id: conversation, all_history: true, dispatch_id: d.dispatchId
           }, 30000);
           page = res.structuredContent || {};
         } else {
@@ -2850,19 +2989,24 @@
           if (!res.ok) throw new Error('HTTP ' + res.status);
           page = await res.json();
         }
+        if (!current()) return;
         if (page.error) throw new Error(page.error);
         if (typeof page.text !== 'string') throw new Error('文本分页格式异常');
         pieces.push(page.text);
-        if (page.next === null || page.next === undefined) break;
+        if (page.next === null || page.next === undefined) {
+          state.fullText.set(d.turnKey + ':' + d.textField, { revision: d.revision, text: pieces.join('') });
+          renderFeed({ scrollBottom: false });
+          toast(d.textField === 'prompt' ? '已加载完整提示' : '已加载完整回复');
+          return;
+        }
         if (!Number.isInteger(page.next) || page.next <= start) throw new Error('文本分页游标异常');
         start = page.next;
       }
-      state.fullText.set(`${d.sessionId}:${d.turnKey}:${d.textField}`, pieces.join(''));
-      renderFeed({ scrollBottom: false });
-      toast(d.textField === 'prompt' ? '已加载完整提示' : '已加载完整回复');
+      throw new Error('已达单次分页上限，文本未加载完整');
     } catch (err) {
-      toast('加载完整内容失败：' + (err.message || err), true);
-      renderFeed({ scrollBottom: false });
+      if (current()) toast('加载完整内容失败：' + (err.message || err), true);
+    } finally {
+      btn.disabled = false; btn.textContent = label;
     }
   }
   async function compactTurn(btn) {
@@ -2884,30 +3028,48 @@
   }
 
   /* actions */
+  function resetConversationRequests() {
+    state.contextRequestSeq = (state.contextRequestSeq || 0) + 1;
+    // A superseded request cannot clear its busy flag in finally, even on A → B → A.
+    contextBusy = false;
+    state.context = null;
+    state.contextConv = '';
+    state.contextJson = '';
+    state.lastContextAt = 0;
+    for (const exec of ['codex', 'dsh']) {
+      state.modelsRequestSeq[exec] = (state.modelsRequestSeq[exec] || 0) + 1;
+      state.models[exec] = null;
+      state.modelsLoading[exec] = false;
+      delete state.modelsPromises[exec];
+      state.modelsAt[exec] = 0;
+      state.modelsConv[exec] = '';
+    }
+  }
   async function selectSession(sessionId, conversationId) {
     if (!sessionId) return;
     const targetSession = ((state.data && state.data.sessions) || []).find((s) => s.session_id === sessionId);
     if (targetSession) { state.groupOpen.set(groupKeyFor(targetSession), true); saveGroupState(); }
     if (conversationId && conversationId !== state.conversationId) {
-      state.conversationId = conversationId; state.context = null; state.contextConv = '';
-      state.modelsAt = { codex: 0, dsh: 0 };
+      resetConversationRequests();
+      state.conversationId = conversationId;
     }
     if (state.sessionId !== sessionId) state.openExec.clear();
     state.sessionId = sessionId; state.sessionRetry = false; state.lastFetchedSession = sessionId; state.lastFingerprint = '';
+    prunePanelCaches(state.sessionId);
     state.railOpen = false; closeMenus();
     renderChrome(); renderSidebar(); renderFeed({ scrollBottom: true }); renderComposer();
     await loadState({ force: true, silent: true, scrollBottom: true });
-    if (!state.context || state.contextConv !== state.conversationId) loadContext();
+    if (state.sessionId === sessionId && (!state.context || state.contextConv !== state.conversationId)) loadContext();
   }
   async function selectConversation(convId) {
     if (!convId || convId === state.conversationId) { closeMenus(); return; }
     const firstSession = ((state.data && state.data.sessions) || []).find((s) => (s.conversation_id || '') === convId);
     if (firstSession) { state.groupOpen.set(groupKeyFor(firstSession), true); saveGroupState(); }
-    state.conversationId = convId; state.sessionId = ''; state.context = null; state.contextConv = '';
-    state.modelsAt = { codex: 0, dsh: 0 };
+    resetConversationRequests();
+    state.conversationId = convId; state.sessionId = '';
     state.lastFingerprint = ''; state.sessionRetry = false; state.railOpen = false; closeMenus();
     await loadState({ force: true, resetConversation: false, silent: false, scrollBottom: true });
-    loadContext();
+    if (state.conversationId === convId && (!state.context || state.contextConv !== convId)) loadContext();
   }
   async function saveModelSettings(payload) {
     try {
@@ -2983,6 +3145,41 @@
     state.queueBusy = false; renderDrawer();
   }
 
+  function openExportModal(scope, conversationId, dispatchId) {
+    const cid = conversationId || state.conversationId || '';
+    if (!cid) { toast('当前没有可导出的对话', true); return; }
+    const sessionScope = scope === 'session';
+    openModal('export', `${modalHead(sessionScope ? '导出完整子会话 ZIP' : '导出整个 Antigravity 对话', '文件只保存到本机下载目录')}
+      <div class="modal-prompt">${esc(sessionScope ? '包含该原生子会话的全部派单、回复和续派记录。' : '包含当前 Antigravity 对话及其全部 Codex / DSH 派单和续派记录。')}</div>
+      <label class="modal-kv" style="display:flex;align-items:center;gap:6px;color:#444;margin:8px 0"><input id="exportRaw" type="checkbox"> 附带原生日志（按执行轮次提取）</label>
+      <div class="modal-warning">日志可能包含代码、路径和密钥。文件只保存到本机，分享前请检查。</div>
+      <div id="exportResult"></div>
+      <div class="modal-actions"><button class="btn" type="button" data-action="modal-close">取消</button><button class="btn primary" type="button" data-action="export-confirm" data-conv="${escAttr(cid)}" data-dispatch="${escAttr(dispatchId || '')}">保存 ZIP 到下载目录</button></div>`);
+  }
+
+  async function confirmExport(button) {
+    if (!button || button.disabled) return;
+    const cid = button.dataset.conv || '';
+    const dispatch = button.dataset.dispatch || '';
+    const raw = !!($('#exportRaw') && $('#exportRaw').checked);
+    button.disabled = true; button.textContent = '正在导出…';
+    try {
+      const r = await postAction('export', 'export', { conversation_id: cid, dispatch_id: dispatch, raw });
+      if (r && r.error) throw new Error(r.error);
+      const result = $('#exportResult');
+      if (result) {
+        const missing = Array.isArray(r.missing) && r.missing.length;
+        result.innerHTML = `<div class="modal-warning" style="color:#1c6b4a;background:#eef8f2;border-color:#cbe8d7">已导出 ${esc(String(r.count ?? 0))} 笔派单${missing ? '（缺少部分原生日志，详见压缩包内说明）' : ''}</div><div class="modal-kv" style="user-select:all;word-break:break-all;margin:8px 0">${esc(r.path || '')}</div>`;
+      }
+      button.remove();
+      toast('已导出 ZIP 到本机下载目录');
+    } catch (err) {
+      button.disabled = false; button.textContent = '保存 ZIP 到下载目录';
+      const result = $('#exportResult');
+      if (result) result.innerHTML = `<div class="modal-warning">导出失败：${esc(err.message || String(err))}</div>`;
+    }
+  }
+
   /* delegated events */
   document.addEventListener('contextmenu', (event) => {
     const item = event.target.closest('#railScroll .session');
@@ -3055,6 +3252,16 @@
     if (action === 'abandon-job') { event.preventDefault(); abandonJob(actionEl.dataset.dispatchId || ''); return; }
     if (action === 'release-lease') { event.preventDefault(); releaseLease(actionEl.dataset.threadId || ''); return; }
     if (action === 'delete-session') { event.preventDefault(); openDeleteModal(); return; }
+    if (action === 'export-dialog') {
+      event.preventDefault();
+      const scope = actionEl.dataset.exportScope || 'conversation';
+      const conv = actionEl.dataset.conv || '';
+      const dispatch = actionEl.dataset.dispatch || '';
+      closeMenus(); closeSessionContextMenu();
+      openExportModal(scope, conv, dispatch);
+      return;
+    }
+    if (action === 'export-confirm') { event.preventDefault(); confirmExport(actionEl); return; }
     if (action === 'delete-session-ctx') {
       event.preventDefault();
       const sid = actionEl.dataset.session || '', conv = actionEl.dataset.conv || '';
@@ -3080,7 +3287,7 @@
     if (action === 'compact') { event.preventDefault(); compactTurn(actionEl); return; }
     if (action === 'copy-code') {
       event.preventDefault(); event.stopPropagation();
-      const raw = copyStore.get(actionEl.dataset.copyId) || '';
+      const raw = copyStore.get(actionEl.closest('.turn-block'))?.get(actionEl.dataset.copyId) || '';
       const done = () => { actionEl.textContent = '已复制'; setTimeout(() => { if (actionEl.isConnected) actionEl.textContent = '复制'; }, 1200); };
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(raw).then(done).catch(() => toast('复制失败，请手动选择代码', true));
       else toast('当前环境不支持自动复制', true);
@@ -3137,7 +3344,7 @@
       if (btn) { btn.setAttribute('aria-expanded', String(state.openExec.has(key))); const span = btn.querySelector('span'); if (span) span.textContent = state.openExec.has(key) ? '收起' : '展开'; }
       const summary = card && card.querySelector('.exec-summary'); if (summary) summary.setAttribute('aria-expanded', String(state.openExec.has(key)));
       const found = findTurnByKey(key);
-      if (found && state.renderedSessionId) state.turnSig.set(`${state.renderedSessionId}::${key}`, turnRenderSig(found.turn, key, state.renderedSessionId));
+      if (found && state.renderedSessionId) state.turnSig.set(key, turnRenderSig(found.turn, key, state.renderedSessionId));
       return;
     }
     if (action === 'toggle-cmd') {
@@ -3346,7 +3553,6 @@
     $('#modelOrb').src = ICONS.gpt;
     if (EMBEDDED) {
       window.addEventListener('message', handleHostMessage);
-      document.querySelectorAll('a[href="/classic"]').forEach((a) => { a.href = 'http://127.0.0.1:18423/classic'; });
     }
     try { state.railCollapsed = localStorage.getItem('monitor-rail-collapsed') === '1'; } catch (_) {}
     try {

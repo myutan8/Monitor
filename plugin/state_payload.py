@@ -21,8 +21,12 @@ def _session_priority(session, session_id, dispatch_id):
     return int(session.get("status") == "running")
 
 
+def _payload_bytes(payload):
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
 def _payload_size(payload):
-    return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    return len(_payload_bytes(payload))
 
 
 def _text_revision(text):
@@ -79,22 +83,50 @@ def history_previews(state, focus):
             session["history_preview"] = True
 
 
-def _json_len(value):
-    """Encoded UTF-8 JSON byte length of one value (no separators)."""
-    return len(json.dumps(value, ensure_ascii=False).encode("utf-8", errors="replace"))
+def _json_len(value, *, skip=0):
+    """UTF-8 JSON byte length of a value, optionally skipping a string prefix."""
+    encoded = json.dumps(value[skip:] if skip else value, ensure_ascii=False)
+    return len(encoded.encode("utf-8", errors="replace"))
+
+
+_TRIM_MARKER = "\n... (trimmed)"
+_TRIM_MARKER_SIZE = _json_len(_TRIM_MARKER)
+_OUTPUT_LIMIT = 800
+_DIFF_LIMIT = 2000
+
+
+def _trim_event_text(record, key, limit):
+    """Replace the suffix of an over-limit field and return the signed byte delta."""
+    text = record[key]
+    record[key] = text[:limit] + _TRIM_MARKER
+    # JSON escapes characters independently. The unchanged prefix and both
+    # enclosing quotes cancel, even when the marker is longer than the suffix.
+    return _TRIM_MARKER_SIZE - _json_len(text, skip=limit)
 
 
 def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
+    return _fit_state_with_body(state, max_bytes, session_id, dispatch_id)[0]
+
+
+def _fit_state_with_body(state, max_bytes, session_id="", dispatch_id=""):
+    """Return the fitted state and its JSON bytes if no trimming was needed."""
     if state.get("codex_quota") is None:
         state.pop("codex_quota", None)
     try:
-        size = _payload_size(state)
+        body = _payload_bytes(state)
     except UnicodeEncodeError:
         state = json.loads(json.dumps(state, ensure_ascii=False).encode("utf-8", errors="replace"))
-        size = _payload_size(state)
+        body = _payload_bytes(state)
+    size = len(body)
     if size <= max_bytes:
-        return state
+        return state, body
+    # Drop the oversized buffer before editing the snapshot. Only the fitted
+    # state can be encoded for the response after this point.
+    del body
+    return _trim_state(state, size, max_bytes, session_id, dispatch_id), None
 
+
+def _trim_state(state, size, max_bytes, session_id, dispatch_id):
     sessions = state.get("sessions", [])
     minimum = _payload_size({**state, "sessions": []})
     if minimum > max_bytes:
@@ -105,16 +137,12 @@ def _fit_state(state, max_bytes, session_id="", dispatch_id=""):
     for sess in sessions:
         for turn in sess.get("turns", []):
             for ev in turn.get("events", []):
-                if ev.get("kind") == "command" and len(ev.get("output", "")) > 800:
-                    old = ev["output"]
-                    ev["output"] = old[:800] + "\n... (trimmed)"
-                    size += _json_len(ev["output"]) - _json_len(old)
+                if ev.get("kind") == "command" and len(ev.get("output", "")) > _OUTPUT_LIMIT:
+                    size += _trim_event_text(ev, "output", _OUTPUT_LIMIT)
                 elif ev.get("kind") == "file_change":
                     for ch in ev.get("changes", []):
-                        if len(ch.get("diff", "")) > 2000:
-                            old = ch["diff"]
-                            ch["diff"] = old[:2000] + "\n... (trimmed)"
-                            size += _json_len(ch["diff"]) - _json_len(old)
+                        if len(ch.get("diff", "")) > _DIFF_LIMIT:
+                            size += _trim_event_text(ch, "diff", _DIFF_LIMIT)
     if size <= max_bytes:
         return state
 

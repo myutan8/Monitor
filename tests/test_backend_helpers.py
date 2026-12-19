@@ -108,6 +108,39 @@ class DashboardHelperTests(unittest.TestCase):
             self.ds.latest_codex_quota(force_scan=True)
             self.assertGreaterEqual(candidates.call_count, 1)
 
+    def test_state_database_scan_is_cached_by_directory_stamp(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="monitor-state-db-") as tmp:
+            root = pathlib.Path(tmp)
+            (root / "state_1.sqlite").write_bytes(b"x")
+            with mock.patch.object(self.ds, "CODEX_HOME", root), \
+                    mock.patch.object(self.ds, "STATE_DB", root / "state_missing.sqlite"), \
+                    mock.patch.object(self.ds.run_models, "signature", wraps=self.ds.run_models.signature) as sig:
+                self.ds._STATE_DB_CACHE.update(key=None, path=None)
+                first = self.ds.state_database()
+                second = self.ds.state_database()
+                self.assertEqual(first, root / "state_1.sqlite")
+                self.assertEqual(second, first)
+                self.assertEqual(sig.call_count, 1)
+                self.ds._STATE_DB_CACHE.update(key=None, path=None)
+
+    def test_monitor_update_source_is_this_fork(self):
+        import updates
+
+        self.assertEqual(updates.REPO, "myutan8/Monitor")
+        self.assertTrue(updates.LATEST_API.endswith("/repos/myutan8/Monitor/releases/latest"))
+
+    def test_reconciled_state_build_skips_duplicate_reaper_and_launcher_recovery(self):
+        with mock.patch.object(self.ds.routing, "reap_interrupted") as reap, \
+                mock.patch.object(self.ds, "recover_launchers") as recover:
+            self.ds._build_state(1, "", "", "", "", reconciled=True)
+            reap.assert_not_called()
+            recover.assert_not_called()
+            self.ds._build_state(1, "", "", "", "", reconciled=False)
+            reap.assert_called_once()
+            recover.assert_called_once()
+
     def test_fit_state_trims_oversized_payload(self):
         import state_payload
 
@@ -251,6 +284,16 @@ class OrchestrationTests(unittest.TestCase):
         return self.routing.record_question("conv-a", "job-a", attempt_id="att-1", kind="approval",
             source="codex_approval", source_event_key="rpc:" + command, reply_route="live_rpc", payload=payload)
 
+    def _dsh_question(self, meta=None, key="dsh"):
+        payload = {"approval": True,
+                   "questions": [{"id": "decision", "header": "DSH 原生审批",
+                                  "question": "git status\n需要批准", "options": [
+                                      {"label": "允许本次操作"}, {"label": "拒绝本次操作"}, {"label": "取消本次操作"}]}]}
+        if meta is not None:
+            payload["approval_meta"] = meta
+        return self.routing.record_question("conv-a", "job-a", attempt_id="att-1", kind="approval",
+            source="dsh_question", source_event_key="dsh:" + key, reply_route="dsh_bridge", payload=payload)
+
     def test_readonly_classifier_is_conservative(self):
         self.assertTrue(self.o.is_readonly_command("git status --short"))
         self.assertTrue(self.o.is_readonly_command("Get-ChildItem -Force"))
@@ -294,6 +337,27 @@ class OrchestrationTests(unittest.TestCase):
         denied = self._question("Get-ChildItem")
         self.assertEqual(self.o.auto_resolve_approval("conv-a", "job-a", denied["question_id"], "att-1", denied), "auto_deny")
         self.assertEqual(self.o.get_approval_policy("conv-a")["mode"], "deny_all")
+
+    def test_dsh_auto_readonly_trusts_only_structured_readonly_tool_names(self):
+        self.o.save_approval_policy("conv-a", "auto_readonly", 0, "deny")
+        read = self._dsh_question({"tool_name": "grep", "call_id": "call-1"}, "read")
+        self.assertEqual(self.o.classify_approval_risk(read)[0], "read_only")
+        self.assertEqual(self.o.auto_resolve_approval("conv-a", "job-a", read["question_id"], "att-1", read), "auto_allow")
+        shell = self._dsh_question({"tool_name": "bash", "call_id": "call-2"}, "shell")
+        self.assertEqual(self.o.classify_approval_risk(shell)[0], "unknown")
+        self.assertEqual(self.o.auto_resolve_approval("conv-a", "job-a", shell["question_id"], "att-1", shell), "asked")
+        # A question text that looks like a read-only command is not structured
+        # metadata and must never be auto-approved.
+        text_only = self._dsh_question(None, "text")
+        self.assertEqual(self.o.classify_approval_risk(text_only)[0], "unknown")
+        self.assertEqual(self.o.auto_resolve_approval("conv-a", "job-a", text_only["question_id"], "att-1", text_only), "asked")
+        # Explicit auto_all / deny_all still work for DSH approval questions.
+        self.o.save_approval_policy("conv-a", "auto_all", 0, "deny")
+        allow = self._dsh_question({"tool_name": "bash"}, "all")
+        self.assertEqual(self.o.auto_resolve_approval("conv-a", "job-a", allow["question_id"], "att-1", allow), "auto_allow")
+        self.o.save_approval_policy("conv-a", "deny_all", 0, "deny")
+        deny = self._dsh_question({"tool_name": "grep"}, "deny")
+        self.assertEqual(self.o.auto_resolve_approval("conv-a", "job-a", deny["question_id"], "att-1", deny), "auto_deny")
 
     def test_approval_timeout_auto_denies(self):
         self.o.save_approval_policy("conv-a", "ask_all", 1, "deny")
@@ -501,6 +565,39 @@ class OrchestrationTests(unittest.TestCase):
             self.assertEqual(summary["launched"], 1)
             start_job.assert_called_once()
 
+    def test_retry_tick_idle_skips_write_transaction_and_is_single_flight(self):
+        import dispatch_log
+
+        calls = []
+        real_connection = self.routing.connection
+
+        def recording_connection(write=False):
+            calls.append(bool(write))
+            return real_connection(write)
+
+        with mock.patch.object(self.routing, "connection", side_effect=recording_connection):
+            summary = self.o.process_retry_tick(launch=False)
+        self.assertEqual(summary["analyzed"], 0)
+        self.assertFalse(any(calls), "idle retry tick must not open a write transaction")
+        lock_path = self.routing.codex_home() / "monitor-retry-scheduler.lock"
+        with dispatch_log.locked(lock_path, wait=True):
+            busy = self.o.process_retry_tick(launch=False)
+        self.assertEqual(busy["analyzed"], 0)
+        self.assertEqual(busy["scheduled"], 0)
+
+    def test_fingerprint_reaps_interrupted_workers_at_a_throttled_rate(self):
+        old_last, old_seconds = self.routing._FINGERPRINT_REAP_LAST, self.routing._FINGERPRINT_REAP_SECONDS
+        try:
+            self.routing._FINGERPRINT_REAP_LAST = 0.0
+            self.routing._FINGERPRINT_REAP_SECONDS = 60.0
+            with mock.patch.object(self.routing, "reap_interrupted") as reap:
+                self.routing.fingerprint()
+                self.routing.fingerprint()
+                self.assertEqual(reap.call_count, 1)
+        finally:
+            self.routing._FINGERPRINT_REAP_LAST = old_last
+            self.routing._FINGERPRINT_REAP_SECONDS = old_seconds
+
     def test_clear_project_records_preview_confirm_and_safety(self):
         import conversation_delete
 
@@ -607,6 +704,47 @@ class AccountBridgeTests(unittest.TestCase):
         # Boundary at exactly 6% triggers.
         _, boundary = self.ab.evaluate(self._quota(6.0, self.now + 3), now_ms=self.now + 3)
         self.assertTrue(boundary["plan_active"])
+
+    def test_panel_json_is_cached_by_file_signatures(self):
+        self._panel({"acc-a": {}}, [])
+        first = self.ab._read_panel()
+        with mock.patch.object(self.ab, "_read_json", wraps=self.ab._read_json) as read:
+            second = self.ab._read_panel()
+            self.assertEqual(read.call_count, 0)
+            self.assertEqual(second["accounts"], first["accounts"])
+            self._panel({"acc-bb": {}}, [])
+            third = self.ab._read_panel()
+            self.assertEqual(read.call_count, 3)
+            self.assertEqual(list(third["accounts"]), ["acc-bb"])
+
+    def test_auth_summary_is_cached_by_file_signature(self):
+        self._auth("acc-a", "a@example.com")
+        first = self.ab._read_auth()
+        with mock.patch.object(self.ab, "_read_json", wraps=self.ab._read_json) as read:
+            second = self.ab._read_auth()
+            self.assertEqual(read.call_count, 0)
+            self.assertEqual(second["account_id"], first["account_id"])
+            self._auth("acc-bb", "b@example.com")
+            third = self.ab._read_auth()
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(third["account_id"], "acc-bb")
+            self.assertEqual(third["email"], "b@example.com")
+
+    def test_switch_state_is_cached_by_file_signature(self):
+        self._auth("acc-a", "a@example.com")
+        self._panel({}, [])
+        first = self.ab._load_state()
+        with mock.patch.object(self.ab, "_read_json", wraps=self.ab._read_json) as read:
+            second = self.ab._load_state()
+            self.assertEqual(read.call_count, 0)
+            self.assertEqual(second.get("switch_seq"), first.get("switch_seq"))
+            second["switch_seq"] = 999
+            third = self.ab._load_state()
+            self.assertNotEqual(third.get("switch_seq"), 999)
+            self.ab._save_state({**first, "switch_seq": 7})
+            loaded = self.ab._load_state()
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(loaded["switch_seq"], 7)
 
     def test_panel_quota_newer_than_monitor_drives_plan(self):
         self._auth("acc-a", "a@example.com")
