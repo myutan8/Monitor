@@ -12,3 +12,14 @@ backups/
 *.sqlite-shm
 .DS_Store
 Thumbs.db
+
+# secrets / local data never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.sqlite3
+*.db
+*.log
+codex-worker-dispatches.json

@@ -2125,6 +2125,12 @@ def run_model_probe(model, service_tier="", kind="", automatic="", mode="quick",
     )
 
 
+def clear_project_monitor_records(project_key, confirmation=""):
+    """Clear Monitor ledger records for a sidebar project group (never disk files)."""
+    return conversation_delete.clear_project_records(
+        project_key, confirmation, resolve=_resolve_repo_identity)
+
+
 def reply_model_diagnostics(conversation_id="", session_id="", turn_id="", model="", reasoning_effort="", service_tier=""):
     if conversation_id:
         routing.identity(conversation_id)
@@ -2288,6 +2294,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                   "/api/permission": "permission",
                   "/api/new-chat-defaults": "new_chat_defaults",
                   "/api/approval-policy": "approval_policy",
+                  "/api/dispatch-gate": "dispatch_gate",
+                  "/api/project/clear": "project_clear",
                   "/api/retry/retry": "retry_job", "/api/retry/abandon": "abandon_job",
                   "/api/thread-leases/release": "lease_release",
                   "/api/shutdown": "shutdown",
@@ -2472,6 +2480,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     conversation, data.get("mode"), data.get("timeout_s", 0), data.get("timeout_action", "deny"))}
                 invalidate_panel_context()
                 result["context"] = panel_context(conversation)
+            elif action == "dispatch_gate":
+                cid = data.get("conversation_id") or ""
+                if not cid:
+                    raise ValueError(localize("缺少当前对话 ID"))
+                conversation = routing.identity(cid)
+                enabled = data.get("enabled")
+                if not isinstance(enabled, bool):
+                    raise ValueError("enabled must be a boolean")
+                import dispatch_gate
+                result = {"ok": True, **dispatch_gate.set_enabled(conversation, enabled)}
+                invalidate_panel_context()
+                result["context"] = panel_context(conversation)
+            elif action == "project_clear":
+                result = clear_project_monitor_records(
+                    data.get("project_key") or "", data.get("confirmation") or "")
             elif action == "retry_job":
                 conversation = routing.identity(data.get("conversation_id") or "")
                 result = orchestration.manual_retry(conversation, data.get("dispatch_id"))
@@ -2526,7 +2549,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if url.path == "/healthz":
             self.update_json({
-                "ok": True, "service": "monitor-dashboard", "version": "1.0.0", "base_version": "2.8.6",
+                "ok": True, "service": "monitor-dashboard", "version": "1.1.0", "base_version": "2.8.6",
                 "pid": os.getpid(), "uptime_s": round(time.time() - _METRICS["started_at"], 1),
                 "now": routing.now_ms(),
             })

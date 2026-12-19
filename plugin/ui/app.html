@@ -93,7 +93,13 @@
   .exec-switch button.active{background:#fff;color:#111;box-shadow:0 1px 4px rgba(0,0,0,.12)}
   .exec-switch img{width:15px;height:15px;display:block;flex:none;object-fit:contain}
   .top-spacer{flex:1;min-width:0}
-  .toolbox-toggle{display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border:1px solid var(--line);background:#fff;border-radius:8px;font-size:9.5px;font-weight:600;color:#555;white-space:nowrap;flex:none}
+  .dispatch-gate{display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border:1px solid #c7d8f5;background:#eef4ff;border-radius:999px;font-size:9.5px;font-weight:650;color:#2457a6;white-space:nowrap;flex:none;cursor:pointer}
+.dispatch-gate:hover{background:#e3edff}
+.dispatch-gate.on{background:var(--green-soft);border-color:#cfe8d8;color:var(--green)}
+.dispatch-gate.on:hover{background:#e2f4ea}
+.dispatch-gate:disabled{opacity:.55;cursor:default}
+.dispatch-gate .gate-short{display:none}
+.toolbox-toggle{display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border:1px solid var(--line);background:#fff;border-radius:8px;font-size:9.5px;font-weight:600;color:#555;white-space:nowrap;flex:none}
   .toolbox-toggle:hover{background:#f7f7f7}
   .toolbox-toggle svg{width:12px;height:12px;display:block}
   .quota{display:flex;align-items:center;gap:4px;font-size:9.5px;color:#555;padding:4px 8px;border-radius:999px;background:#fafafa;border:1px solid var(--line);white-space:nowrap;flex:none}
@@ -102,6 +108,10 @@
   .more{display:grid;place-items:center;width:26px;height:26px;border-radius:7px;color:#666;font-size:15px}
   .more:hover{background:#f2f2f2}
   .more-menu{position:absolute;right:0;top:calc(100% + 4px);width:170px;background:#fff;border:1px solid #dedede;border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.14);padding:5px;z-index:40}
+.session-context-menu{position:fixed;left:0;top:0;z-index:95;width:190px;max-width:calc(100vw - 8px);background:#fff;border:1px solid #dedede;border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.18);padding:5px}
+.session-context-menu[hidden]{display:none}
+.session-context-menu .more-item.danger{color:#c0392b}
+.session-context-menu .more-item.danger:hover{background:#fff1f0}
   .more-item{display:flex;width:100%;align-items:center;gap:7px;padding:6px 8px;border-radius:7px;font-size:10.5px;color:#333;text-decoration:none;text-align:left}
   .more-item:hover{background:#f5f5f5}
   .subbar{display:flex;align-items:center;gap:7px;padding:6px 16px;border-bottom:1px solid var(--line2);font-size:10px;color:var(--muted);min-height:34px;flex:none;min-width:0;white-space:nowrap;overflow:hidden}
@@ -481,6 +491,16 @@
     .app.rail-open .rail-scrim{display:block}
     .topbar .toolbox-toggle{display:none}
   }
+  @container appview (min-width:621px) and (max-width:1080px){
+    .app.rail-open{grid-template-columns:240px minmax(0,1fr)}
+    .app.rail-open .rail{position:relative;left:auto;top:auto;bottom:auto;width:auto;max-width:none;z-index:auto;transform:none;transition:none;box-shadow:none;visibility:visible}
+    .app.rail-open .rail-scrim{display:none}
+  }
+  @container appview (max-width:620px){
+    .app.rail-open{grid-template-columns:minmax(0,1fr)}
+    .app.rail-open .rail{position:absolute;left:0;top:0;bottom:0;width:270px;max-width:86vw;z-index:30;transform:translateX(0);visibility:visible;transition:none;box-shadow:12px 0 36px rgba(0,0,0,.12)}
+    .app.rail-open .rail-scrim{display:block}
+  }
   @container appview (min-width:1081px){
     .rail-toggle{display:none}
     .app.rail-collapsed .rail-toggle{display:inline-flex}
@@ -505,10 +525,18 @@
     .topbar .toolbox-toggle{display:none!important}
     .quota{display:none}
     .exec-switch button{padding:4px 8px;font-size:10px}
+    .dispatch-gate{padding:4px 7px;font-size:9px;gap:2px}
+    .dispatch-gate .gate-long{display:none}
+    .dispatch-gate .gate-short{display:inline}
     .popup{left:0;right:auto}
   }
   @container appview (max-width:620px){
     .composer-footer{align-items:flex-end;flex-wrap:wrap}
+    .rail-toggle{padding:4px 6px}
+    .rail-toggle .narrow-label{display:none}
+    .rail-toggle::before{content:'☰';font-size:12px}
+    .exec-switch button{padding:4px 6px;gap:3px}
+    .dispatch-gate{padding:4px 6px;font-size:9px;gap:2px}
     .composer-left{gap:4px}
     .composer-right{margin-left:auto}
     .chip-btn{padding:4px 8px;font-size:9.5px}
@@ -548,7 +576,7 @@
     <div class="rail-label"><span id="railHeading">项目对话</span><span id="taskCount">0</span></div>
     <div id="railScroll" class="rail-scroll"></div>
     <div class="rail-footer">
-      <span>⚙</span><span>Monitor v1.0</span>
+      <span>⚙</span><span>Monitor v1.1</span>
       <a href="/classic" target="_blank" rel="noopener" title="打开经典界面（高级功能回退）">经典界面 ↗</a>
     </div>
   </aside>
@@ -563,6 +591,7 @@
         <button id="btnCodex" type="button" data-action="executor" data-executor="codex"><img id="iconCodexTop" alt="">Codex</button>
         <button id="btnDsh" type="button" data-action="executor" data-executor="dsh"><img id="iconDshTop" alt="">DSH</button>
       </div>
+      <button id="dispatchGateBtn" class="dispatch-gate" type="button" aria-pressed="false" title="点击为当前对话开启派单权限；开启后仍需你明确要求才会派单。仅对当前对话生效"><span id="dispatchGateIcon">▶</span><span class="gate-long" id="dispatchGateLong">开启派单</span><span class="gate-short" id="dispatchGateShort">开启</span></button>
       <div class="top-spacer"></div>
       <button id="toolboxToggle" class="toolbox-toggle" type="button" aria-expanded="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
@@ -683,7 +712,7 @@
   const DEFAULT_DSH_EFFORTS = ['off', 'low', 'high', 'max'];
   const SPEED_OPTIONS = [['fast', 'Fast', '优先响应速度'], ['standard', '标准', '使用默认速度'], ['inherit', '随配置', '沿用 Codex 配置']];
   const WS_OPTIONS = [['worktree', 'Worktree', '每个任务独立工作树'], ['auto', 'Auto', '按需自动选择'], ['in-place', 'In-place', '直接在项目目录执行']];
-  const PERM_OPTIONS = [['read-only', '仅可查看', '只读沙箱，不能修改文件'], ['workspace-write', '工作区内修改', '默认：仅可修改任务工作区，更高权限需审批'], ['full-access', '完全权限', '不受沙箱限制，自动放行（不弹审批）']];
+  const PERM_OPTIONS = [['read-only', '仅可查看', '只读沙箱，默认不能修改；更高权限需原生审批'], ['workspace-write', '工作区内修改', '默认：仅可修改任务工作区，越界/联网/提权需审批'], ['full-access', '完全权限', '不受沙箱限制，不弹审批（等同 Codex/DSH 完全访问）']];
   const PERM_LABELS = { 'read-only': '仅可查看', 'workspace-write': '工作区内修改', 'full-access': '完全权限' };
 
   const state = {
@@ -698,7 +727,7 @@
     turnSig: new Map(), feedMode: '', renderedSessionId: '',
     mdCache: new Map(), eventLimit: new Map(),
     modelsAt: { codex: 0, dsh: 0 }, lastContextAt: 0, contextJson: '',
-    approval: null, retryQueue: null, drawerBusy: false, leaseBusy: '', accountSwitch: null,
+    approval: null, retryQueue: null, drawerBusy: false, leaseBusy: '', gateBusy: false, accountSwitch: null,
     polling: false,
     drawerOpen: false, drawerTab: 'diagnostics', diag: null, diagBusy: false,
     queueReceipt: '', queueBusy: false,
@@ -779,7 +808,7 @@
       try {
         await hostRequest('ui/initialize', {
           appCapabilities: {},
-          appInfo: { name: 'Codex Monitor', version: '1.0.0' },
+          appInfo: { name: 'Codex Monitor', version: '1.1.0' },
           protocolVersion: '2026-01-26'
         }, 5000);
         postNotification('ui/notifications/initialized', {});
@@ -1097,7 +1126,7 @@
         if (s.conversation_id && !state.knownConvs.has(s.conversation_id)) state.knownConvs.set(s.conversation_id, s.project || baseName(s.cwd) || 'Monitor');
       }
       if (EMBEDDED) {
-        const ctxKeys = ['conversation_id', 'next_codex_speed', 'next_codex_effort', 'dsh_model_policy', 'default_dsh_model', 'next_dsh_effort', 'dsh_allow_subagents', 'codex_model_policy', 'model_policy_managed', 'default_codex_model', 'route_executor', 'default_executor', 'workspace_mode', 'default_workspace_mode', 'dsh_options', 'dsh_defaults', 'global_defaults', 'pending_choice', 'executors', 'configured_fast', 'new_chat_defaults', 'write_sandbox', 'approval_mode', 'approval_timeout_s', 'approval_timeout_action', 'permission_mode'];
+        const ctxKeys = ['conversation_id', 'next_codex_speed', 'next_codex_effort', 'dsh_model_policy', 'default_dsh_model', 'next_dsh_effort', 'dsh_allow_subagents', 'codex_model_policy', 'model_policy_managed', 'default_codex_model', 'route_executor', 'default_executor', 'workspace_mode', 'default_workspace_mode', 'dsh_options', 'dsh_defaults', 'global_defaults', 'pending_choice', 'executors', 'configured_fast', 'new_chat_defaults', 'write_sandbox', 'approval_mode', 'approval_timeout_s', 'approval_timeout_action', 'dispatch_enabled', 'permission_mode'];
         const ctx = {};
         for (const k of ctxKeys) if (k in data) ctx[k] = data[k];
         if (Object.keys(ctx).length) { state.context = { ...(state.context || {}), ...ctx }; state.contextConv = state.conversationId; }
@@ -1155,7 +1184,7 @@
       // Embedded get_codex_state already includes the panel context fields.
       if (state.data) {
         const data = state.data;
-        const ctxKeys = ['conversation_id', 'next_codex_speed', 'next_codex_effort', 'dsh_model_policy', 'default_dsh_model', 'next_dsh_effort', 'dsh_allow_subagents', 'codex_model_policy', 'model_policy_managed', 'default_codex_model', 'route_executor', 'default_executor', 'workspace_mode', 'default_workspace_mode', 'dsh_options', 'dsh_defaults', 'global_defaults', 'pending_choice', 'executors', 'configured_fast', 'new_chat_defaults', 'write_sandbox', 'approval_mode', 'approval_timeout_s', 'approval_timeout_action', 'permission_mode'];
+        const ctxKeys = ['conversation_id', 'next_codex_speed', 'next_codex_effort', 'dsh_model_policy', 'default_dsh_model', 'next_dsh_effort', 'dsh_allow_subagents', 'codex_model_policy', 'model_policy_managed', 'default_codex_model', 'route_executor', 'default_executor', 'workspace_mode', 'default_workspace_mode', 'dsh_options', 'dsh_defaults', 'global_defaults', 'pending_choice', 'executors', 'configured_fast', 'new_chat_defaults', 'write_sandbox', 'approval_mode', 'approval_timeout_s', 'approval_timeout_action', 'dispatch_enabled', 'permission_mode'];
         const ctx = {};
         for (const k of ctxKeys) if (k in data) ctx[k] = data[k];
         state.context = { ...(state.context || {}), ...ctx };
@@ -1349,6 +1378,14 @@
         const r = await callHostTool('release_thread_lease', { thread_id: p.thread_id, conversation_id: p.conversation_id || '' });
         return r.structuredContent || { ok: true };
       }
+      if (action === 'dispatch_gate') {
+        const r = await callHostTool('set_dispatch_gate', { conversation_id: p.conversation_id, enabled: !!p.enabled });
+        return r.structuredContent || { ok: true };
+      }
+      if (action === 'project_clear') {
+        const r = await callHostTool('clear_project_records', { project_key: p.project_key, confirmation: p.confirmation || '' });
+        return r.structuredContent || { ok: true };
+      }
       const map = {
         stop: ['cancel_monitor_dispatch', p],
         continue: ['continue_monitor_dispatch', p],
@@ -1514,12 +1551,13 @@
       $('#quotaBtn').title = `Codex 剩余额度：5h ${a}%${b !== null ? '，周 ' + b + '%' : ''}${q.updated_ms ? ' · 更新 ' + new Date(q.updated_ms).toLocaleTimeString('zh-CN', { hour12: false }) : ''}${acctLabel ? ' · 账号 ' + acctLabel : ''}`;
     } else { qt.textContent = '额度暂无'; }
     $('#convProject').textContent = state.knownConvs.get(state.conversationId) || (currentSession() && baseName(currentSession().cwd)) || 'Monitor';
-    const pendingChoice = state.context && state.context.pending_choice;
+    const pendingChoice = dispatchEnabled() && state.context && state.context.pending_choice;
     app.classList.toggle('has-pending', !!pendingChoice);
     if (!pendingChoice && state.modal === 'pending') closeModal();
     if (pendingChoice && state.pendingDismissed !== pendingChoice.dispatch_id && !state.modal) openPendingChoice();
     renderAccountSwitchBanner();
     renderLeaseBanner();
+    renderDispatchGate();
   }
 
   function renderAccountSwitchBanner() {
@@ -2000,10 +2038,39 @@
   }
 
   /* menus */
+  function closeSessionContextMenu() {
+    const menu = $('#sessionContextMenu'); if (menu) menu.hidden = true;
+  }
+  function openSessionContextMenu(sessionId, conversationId, x, y) {
+    closeMenus();
+    const menu = $('#sessionContextMenu'); if (!menu) return;
+    const s = ((state.data && state.data.sessions) || []).find((item) => item.session_id === sessionId);
+    if (!s) return;
+    const title = sessionTitle(s) || '任务记录';
+    menu.innerHTML = `<div class="menu-label">${esc(title.length > 24 ? title.slice(0, 24) + '…' : title)}</div><button class="more-item danger" type="button" role="menuitem" data-action="delete-session-ctx" data-session="${escAttr(sessionId)}" data-conv="${escAttr(conversationId || '')}">⌫ 删除任务记录…</button>`;
+    menu.style.left = '0px'; menu.style.top = '0px'; menu.hidden = false;
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = Math.max(4, Math.min(x, window.innerWidth - rect.width - 4)) + 'px';
+    menu.style.top = Math.max(4, Math.min(y, window.innerHeight - rect.height - 4)) + 'px';
+  }
+  function openGroupContextMenu(groupKey, x, y) {
+    closeMenus();
+    const menu = $('#sessionContextMenu'); if (!menu) return;
+    const groups = groupSessionsByProject((state.data && state.data.sessions) || []);
+    const group = groups.find((g) => g.key === groupKey); if (!group) return;
+    const pk = groupKey.startsWith('p:') ? groupKey.slice(2) : '';
+    const disabled = !pk;
+    menu.innerHTML = `<div class="menu-label">${esc(group.label)} · ${group.sessions.length} 条对话</div><button class="more-item danger" type="button" role="menuitem" data-action="clear-project-ctx" data-group-key="${escAttr(groupKey)}" data-project-key="${escAttr(pk)}" ${disabled ? 'disabled' : ''}>🧹 清空此分组的 Monitor 记录…</button>${disabled ? '<div class="menu-footer" style="padding-left:8px">该分组不支持按项目清空</div>' : ''}`;
+    menu.style.left = '0px'; menu.style.top = '0px'; menu.hidden = false;
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = Math.max(4, Math.min(x, window.innerWidth - rect.width - 4)) + 'px';
+    menu.style.top = Math.max(4, Math.min(y, window.innerHeight - rect.height - 4)) + 'px';
+  }
   function closeMenus() {
     state.menuOpen = null;
     $('#modelMenu').hidden = true; $('#speedMenu').hidden = true; $('#wsMenu').hidden = true; $('#permMenu').hidden = true;
     $('#moreMenu').hidden = true; $('#convMenu').hidden = true;
+    closeSessionContextMenu();
     $('#modelChip').setAttribute('aria-expanded', 'false');
     $('#speedChip').setAttribute('aria-expanded', 'false');
     $('#wsChip').setAttribute('aria-expanded', 'false');
@@ -2011,13 +2078,25 @@
     $('#moreBtn').setAttribute('aria-expanded', 'false');
     $('#convSwitch').setAttribute('aria-expanded', 'false');
   }
+  function positionPopup(menu, trigger) {
+    if (!menu || !trigger || menu.hidden) return;
+    const t = trigger.getBoundingClientRect();
+    if (!t.width && !t.height) return;
+    menu.style.position = 'fixed';
+    menu.style.right = 'auto';
+    menu.style.top = 'auto';
+    const width = menu.offsetWidth || 260;
+    const left = Math.max(8, Math.min(t.left, window.innerWidth - width - 8));
+    menu.style.left = Math.round(left) + 'px';
+    menu.style.bottom = Math.max(8, Math.round(window.innerHeight - t.top + 8)) + 'px';
+  }
   function toggleMenu(name) {
     if (state.menuOpen === name) { closeMenus(); return; }
     closeMenus(); state.menuOpen = name;
-    if (name === 'model') { $('#modelMenu').hidden = false; $('#modelChip').setAttribute('aria-expanded', 'true'); renderModelMenu(); loadModels(routeExecutor()); }
-    if (name === 'speed') { $('#speedMenu').hidden = false; $('#speedChip').setAttribute('aria-expanded', 'true'); renderSpeedMenu(); }
-    if (name === 'ws') { $('#wsMenu').hidden = false; $('#wsChip').setAttribute('aria-expanded', 'true'); renderWsMenu(); }
-    if (name === 'perm') { $('#permMenu').hidden = false; $('#permChip').setAttribute('aria-expanded', 'true'); renderPermMenu(); }
+    if (name === 'model') { $('#modelMenu').hidden = false; $('#modelChip').setAttribute('aria-expanded', 'true'); renderModelMenu(); positionPopup($('#modelMenu'), $('#modelChip')); loadModels(routeExecutor()); }
+    if (name === 'speed') { $('#speedMenu').hidden = false; $('#speedChip').setAttribute('aria-expanded', 'true'); renderSpeedMenu(); positionPopup($('#speedMenu'), $('#speedChip')); }
+    if (name === 'ws') { $('#wsMenu').hidden = false; $('#wsChip').setAttribute('aria-expanded', 'true'); renderWsMenu(); positionPopup($('#wsMenu'), $('#wsChip')); }
+    if (name === 'perm') { $('#permMenu').hidden = false; $('#permChip').setAttribute('aria-expanded', 'true'); renderPermMenu(); positionPopup($('#permMenu'), $('#permChip')); }
     if (name === 'more') { $('#moreMenu').hidden = false; $('#moreBtn').setAttribute('aria-expanded', 'true'); }
     if (name === 'conv') { $('#convMenu').hidden = false; $('#convSwitch').setAttribute('aria-expanded', 'true'); renderConvMenu(); }
   }
@@ -2066,21 +2145,25 @@
     html += `<div class="menu-divider"></div><button class="menu-item" type="button" data-action="refresh-models"><span class="menu-orb">↻</span><div><b>刷新模型目录</b><small>${state.modelsLoading[exec] ? '正在刷新…' : '重新读取本机可用模型'}</small></div></button>`;
     html += `<div class="menu-footer">模型与档位仅作用于当前 Antigravity 对话</div>`;
     menu.innerHTML = html;
+    if (!menu.hidden) positionPopup(menu, $('#modelChip'));
   }
   function renderSpeedMenu() {
     const menu = $('#speedMenu'); if (!menu) return;
     const speed = (state.context && state.context.next_codex_speed) || 'inherit';
     menu.innerHTML = `<div class="menu-label">速度模式</div>` + SPEED_OPTIONS.map(([val, label, desc]) => `<button class="speed-option ${speed === val ? 'selected' : ''}" type="button" data-action="choose-speed" data-speed="${val}"><div><b>${label}</b><small>${desc}</small></div>${speed === val ? '<span class="menu-check">✓</span>' : ''}</button>`).join('') + `<div class="menu-footer" style="padding-left:8px">仅作用于当前对话的 Codex 派单</div>`;
+    if (!menu.hidden) positionPopup(menu, $('#speedChip'));
   }
   function renderWsMenu() {
     const menu = $('#wsMenu'); if (!menu) return;
     const ws = (state.context && state.context.workspace_mode) || 'worktree';
     menu.innerHTML = `<div class="menu-label">工作区模式</div>` + WS_OPTIONS.map(([val, label, desc]) => `<button class="ws-option ${ws === val ? 'selected' : ''}" type="button" data-action="choose-ws" data-ws="${val}"><div><b>${label}</b><small>${desc}</small></div>${ws === val ? '<span class="menu-check">✓</span>' : ''}</button>`).join('') + `<div class="menu-footer" style="padding-left:8px">仅作用于当前对话的后续派单</div>`;
+    if (!menu.hidden) positionPopup(menu, $('#wsChip'));
   }
   function renderPermMenu() {
     const menu = $('#permMenu'); if (!menu) return;
     const perm = (state.context && state.context.permission_mode) || 'workspace-write';
-    menu.innerHTML = `<div class="menu-label">执行权限（当前对话）</div>` + PERM_OPTIONS.map(([val, label, desc]) => `<button class="ws-option ${perm === val ? 'selected' : ''}" type="button" data-action="choose-permission" data-mode="${val}"><div><b>${label}</b><small>${desc}</small></div>${perm === val ? '<span class="menu-check">✓</span>' : ''}</button>`).join('') + `<div class="menu-footer" style="padding-left:8px">默认工作区内修改；越出工作区、联网或更高权限会走审批。仅作用于当前对话的后续派单。</div>`;
+    menu.innerHTML = `<div class="menu-label">执行权限（当前对话）</div>` + PERM_OPTIONS.map(([val, label, desc]) => `<button class="ws-option ${perm === val ? 'selected' : ''}" type="button" data-action="choose-permission" data-mode="${val}"><div><b>${label}</b><small>${desc}</small></div>${perm === val ? '<span class="menu-check">✓</span>' : ''}</button>`).join('') + `<div class="menu-footer" style="padding-left:8px">${routeExecutor() === 'dsh' ? 'DSH 映射：read-only / workspace-write / danger-full-access；审批 ask/ask/never；不含 DSH「自动审查 EXP」。仅作用于后续派单。' : 'Codex 映射：read-only / workspace-write / danger-full-access；审批 on-request/on-request/never（完全权限不弹审批）。仅作用于后续派单。'}</div>`;
+    if (!menu.hidden) positionPopup(menu, $('#permChip'));
   }
   async function savePermissionSetting(mode) {
     if (!state.conversationId) return;
@@ -2093,6 +2176,37 @@
       toast('执行权限已设为 ' + (PERM_LABELS[mode] || mode));
       renderChrome(); renderComposer();
     } catch (err) { toast('切换失败：' + (err.message || err), true); }
+  }
+
+  function dispatchEnabled() { return !!(state.context && state.context.dispatch_enabled === true); }
+  function renderDispatchGate() {
+    const btn = $('#dispatchGateBtn'); if (!btn) return;
+    const on = dispatchEnabled();
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const icon = $('#dispatchGateIcon'), longEl = $('#dispatchGateLong'), shortEl = $('#dispatchGateShort');
+    if (icon) icon.textContent = on ? '●' : '▶';
+    if (longEl) longEl.textContent = on ? '派单已开启' : '开启派单';
+    if (shortEl) shortEl.textContent = on ? '已开启' : '开启';
+    btn.title = on
+      ? '当前对话已开启派单（仍需你明确要求才会派）；点击关闭后后端会拒绝新派单、切换执行器、续派和自动重试。仅对当前对话生效。'
+      : '点击为当前对话开启派单权限；开启后仍需你明确要求才会派单。仅对当前对话生效。';
+    btn.disabled = !state.conversationId || state.gateBusy === true;
+  }
+  async function toggleDispatchGate() {
+    if (!state.conversationId || state.gateBusy) return;
+    const next = !dispatchEnabled();
+    state.gateBusy = true; renderChrome();
+    try {
+      const data = await postAction('dispatch-gate', 'dispatch_gate', { conversation_id: state.conversationId, enabled: next });
+      if (data.error) throw new Error(data.error);
+      if (data.context) { state.context = { ...(state.context || {}), ...data.context }; state.contextConv = state.conversationId; state.contextJson = JSON.stringify(state.context); }
+      else state.context = { ...(state.context || {}), dispatch_enabled: next };
+      toast(next ? '本对话派单已开启：仍需你明确要求才会派单' : '本对话派单已关闭：不会再创建新派单');
+      state.lastFingerprint = '';
+      await loadState({ force: true, silent: true });
+    } catch (err) { toast('切换派单开关失败：' + (err.message || err), true); }
+    finally { state.gateBusy = false; renderChrome(); }
   }
 
   /* drawer: diagnostics + desktop queue */
@@ -2574,6 +2688,57 @@
       toast('删除失败：' + (err.message || err), true);
     }
   }
+  async function openProjectClearModal(projectKey, groupKey = '') {
+    closeMenus();
+    if (state.modal) closeModal({ skipFocus: true });
+    state.projectClearArmed = false;
+    const group = groupSessionsByProject((state.data && state.data.sessions) || []).find((g) => g.key === (groupKey || ('p:' + projectKey)));
+    state.modalData = { projectKey, title: group ? group.label : projectKey, sessions: group ? group.sessions.length : 0, preview: null, error: '' };
+    openModal('project_clear', `${modalHead('清空该分组的 Monitor 记录', state.modalData.title)}<div class="loading-line">正在统计 Monitor 记录…</div>`);
+    try {
+      const data = await postAction('project/clear', 'project_clear', { project_key: projectKey, confirmation: '' });
+      if (data.error) throw new Error(data.error);
+      if (state.modal !== 'project_clear' || !state.modalData) return;
+      state.modalData.preview = data; renderProjectClearModal();
+    } catch (err) {
+      if (state.modal !== 'project_clear' || !state.modalData) return;
+      state.modalData.error = String(err.message || err); renderProjectClearModal();
+    }
+  }
+  function renderProjectClearModal() {
+    const info = state.modalData || {}; const pv = info.preview || {};
+    const body = info.error
+      ? `<div class="modal-warning">无法清空：${esc(info.error)}</div>`
+      : pv.confirmation
+        ? `<div class="modal-warning">只会删除 Monitor 账本里该分组的 ${esc(String(pv.count ?? '?'))} 条派单记录（当前显示 ${esc(String(info.sessions ?? 0))} 条对话）；不会删除磁盘文件夹、项目文件或 Codex/DSH 原生会话日志。删除后不可恢复；如果该分组还有其他记录，分组会继续保留。</div>`
+        : '<div class="loading-line">正在统计 Monitor 记录…</div>';
+    openModal('project_clear', `${modalHead('清空该分组的 Monitor 记录', info.title || info.projectKey || '')}
+      <div class="modal-kv">项目标识：${esc(info.projectKey || '')}</div>
+      ${body}
+      <div class="modal-actions"><button class="btn" type="button" data-action="modal-close">取消</button><button class="btn ${state.projectClearArmed ? 'confirm' : 'danger'}" type="button" data-action="project-clear-confirm" ${pv.confirmation ? '' : 'disabled'}>${state.projectClearArmed ? '再次点击确认清空' : '清空记录'}</button></div>`);
+  }
+  async function confirmProjectClear() {
+    const info = state.modalData; const pv = info && info.preview;
+    if (!info || !pv || !pv.confirmation) return;
+    if (!state.projectClearArmed) {
+      state.projectClearArmed = true; renderProjectClearModal();
+      setTimeout(() => { if (state.modal === 'project_clear' && state.projectClearArmed) { state.projectClearArmed = false; renderProjectClearModal(); } }, 5000);
+      return;
+    }
+    state.projectClearArmed = false;
+    try {
+      const data = await postAction('project/clear', 'project_clear', { project_key: info.projectKey, confirmation: pv.confirmation });
+      if (data.error) throw new Error(data.error);
+      closeModal(); toast('已清空该分组的 Monitor 记录');
+      const cur = currentSession();
+      if (cur && groupKeyFor(cur) === 'p:' + info.projectKey) state.sessionId = '';
+      state.lastFingerprint = '';
+      await Promise.all([loadState({ force: true, silent: true }), loadContext()]);
+    } catch (err) {
+      if (state.modalData) { state.modalData.error = String(err.message || err); renderProjectClearModal(); }
+      toast('清空失败：' + (err.message || err), true);
+    }
+  }
   function findQuestion(qKey) {
     for (const session of (state.data && state.data.sessions) || []) {
       for (const turn of session.turns || []) {
@@ -2819,9 +2984,24 @@
   }
 
   /* delegated events */
+  document.addEventListener('contextmenu', (event) => {
+    const item = event.target.closest('#railScroll .session');
+    if (item) {
+      event.preventDefault();
+      openSessionContextMenu(item.dataset.session || '', item.dataset.conv || '', event.clientX, event.clientY);
+      return;
+    }
+    const head = event.target.closest('#railScroll .proj-head');
+    if (head) {
+      event.preventDefault();
+      openGroupContextMenu(head.dataset.groupKey || '', event.clientX, event.clientY);
+      return;
+    }
+    closeSessionContextMenu();
+  });
   document.addEventListener('click', (event) => {
-    const target = event.target.closest('[data-action], [data-open-drawer], [data-tab], #modelChip, #speedChip, #wsChip, #permChip, #convSwitch, #moreBtn, #toolboxToggle, #drawerClose, #quotaBtn, #followBtn, #refreshBtn, #railToggleBtn, #railCollapseBtn, #sendBtn, #stopBtn, #searchInput');
-    const inMenu = event.target.closest('.popup, .conv-menu, .more-menu');
+    const target = event.target.closest('[data-action], [data-open-drawer], [data-tab], #modelChip, #speedChip, #wsChip, #permChip, #convSwitch, #moreBtn, #toolboxToggle, #drawerClose, #quotaBtn, #followBtn, #refreshBtn, #railToggleBtn, #railCollapseBtn, #sendBtn, #stopBtn, #searchInput, #dispatchGateBtn');
+    const inMenu = event.target.closest('.popup, .conv-menu, .more-menu, .session-context-menu');
     if (!inMenu && !event.target.closest('#modelChip, #speedChip, #wsChip, #permChip, #convSwitch, #moreBtn')) closeMenus();
     if (!event.target.closest('.conv-wrap')) { $('#convMenu').hidden = true; $('#convSwitch').setAttribute('aria-expanded', 'false'); }
     if (!event.target.closest('.more-wrap')) { $('#moreMenu').hidden = true; $('#moreBtn').setAttribute('aria-expanded', 'false'); }
@@ -2836,6 +3016,7 @@
     if (target.matches('#toolboxToggle')) { event.preventDefault(); if (state.drawerOpen) closeDrawer(); else openDrawer('diagnostics'); return; }
     if (target.matches('#drawerClose')) { event.preventDefault(); closeDrawer(); return; }
     if (target.matches('#quotaBtn')) { event.preventDefault(); toast($('#quotaBtn').title || '额度暂无'); return; }
+    if (target.matches('#dispatchGateBtn')) { event.preventDefault(); toggleDispatchGate(); return; }
     if (target.matches('#followBtn')) { event.preventDefault(); state.follow = !state.follow; renderChrome(); return; }
     if (target.matches('#refreshBtn')) { event.preventDefault(); state.lastFingerprint = ''; loadState({ force: true, silent: false }); loadContext(); return; }
     if (target.matches('#railToggleBtn')) { event.preventDefault(); if ($('#app').clientWidth <= 1080) state.railOpen = !state.railOpen; else state.railCollapsed = !state.railCollapsed; try { localStorage.setItem('monitor-rail-collapsed', state.railCollapsed ? '1' : '0'); } catch (_) {} renderChrome(); return; }
@@ -2874,6 +3055,23 @@
     if (action === 'abandon-job') { event.preventDefault(); abandonJob(actionEl.dataset.dispatchId || ''); return; }
     if (action === 'release-lease') { event.preventDefault(); releaseLease(actionEl.dataset.threadId || ''); return; }
     if (action === 'delete-session') { event.preventDefault(); openDeleteModal(); return; }
+    if (action === 'delete-session-ctx') {
+      event.preventDefault();
+      const sid = actionEl.dataset.session || '', conv = actionEl.dataset.conv || '';
+      closeSessionContextMenu();
+      if (!sid) { toast('找不到该任务记录', true); return; }
+      Promise.resolve(selectSession(sid, conv)).then(() => openDeleteModal());
+      return;
+    }
+    if (action === 'clear-project-ctx') {
+      event.preventDefault();
+      const pk = actionEl.dataset.projectKey || '', gk = actionEl.dataset.groupKey || '';
+      closeSessionContextMenu();
+      if (!pk) { toast('该分组不支持清空记录', true); return; }
+      openProjectClearModal(pk, gk);
+      return;
+    }
+    if (action === 'project-clear-confirm') { event.preventDefault(); confirmProjectClear(); return; }
     if (action === 'save-defaults') { event.preventDefault(); saveDefaultsFromModal(); return; }
     if (action === 'delete-confirm') { event.preventDefault(); confirmDelete(actionEl); return; }
     if (action === 'submit-question') { event.preventDefault(); submitQuestion(actionEl); return; }
@@ -3170,5 +3368,6 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true }); else boot();
 })();
 </script>
+<div id="sessionContextMenu" class="session-context-menu" role="menu" hidden></div>
 </body>
 </html>

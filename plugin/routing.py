@@ -1172,6 +1172,9 @@ def continue_dispatch(conversation, parent_dispatch_id, dispatch_id, reply, *, e
                       origin="agent", effort=None, codex_speed=None, codex_model=None,
                       dsh_model=None, dsh_allow_subagents=None, dsh_permission=None, mode=None,
                       queue_session_id=""):
+    identity(conversation)
+    import dispatch_gate
+    dispatch_gate.require_enabled(conversation)
     if queue_session_id:
         return _queue_desktop_reply(
             conversation, parent_dispatch_id, dispatch_id, reply, queue_session_id,
@@ -1884,6 +1887,8 @@ def prepare(conversation, job_id, prompt, cwd, mode="write", effort="medium", re
     import event_followup
     identity(conversation)
     identity(job_id)
+    import dispatch_gate
+    dispatch_gate.require_enabled(conversation)
     codex_model = normalize_model(codex_model)
     dsh_model = normalize_model(dsh_model)
     dsh_allow_flag = normalize_bool_flag(dsh_allow_subagents)
@@ -2063,6 +2068,8 @@ def cancel_pending(conversation, job_id, *, reason=""):
 
 def choose(conversation, executor, job_id="", *, codex_speed=None, conversation_speed=None):
     identity(conversation)
+    import dispatch_gate
+    dispatch_gate.require_enabled(conversation)
     if executor not in EXECUTORS:
         raise ValueError(localize("请选择 Codex 或 DSH"))
     if codex_speed is not None and (not job_id or executor != "codex" or codex_speed not in CODEX_SPEEDS):
@@ -2333,6 +2340,11 @@ def context_with_cli(conversation):
     executors, cli = _availability_with_cli()
     available = [key for key, info in executors.items() if info["available"]]
     scope = {"conversation_id": conversation} if conversation else {"new_chat_defaults": True}
+    try:
+        import dispatch_gate
+        dispatch_enabled = bool(conversation and dispatch_gate.is_enabled(conversation))
+    except Exception:
+        dispatch_enabled = False
     return {**scope, "next_codex_speed": next_speed, "next_codex_effort": next_effort,
             "dsh_model_policy": dsh_policy, "default_dsh_model": dsh_model, "next_dsh_effort": dsh_effort,
             "dsh_allow_subagents": bool(dsh_allow_subagents),
@@ -2341,6 +2353,7 @@ def context_with_cli(conversation):
             "approval_mode": approval_mode, "approval_timeout_s": approval_timeout_s,
             "approval_timeout_action": approval_timeout_action,
             "permission_mode": permission_mode,
+            "dispatch_enabled": dispatch_enabled,
             "default_executor": default_exec, "workspace_mode": ws_mode, "default_workspace_mode": default_ws_mode,
             "dsh_options": opts, "dsh_defaults": defaults,
             "global_defaults": {"default_executor": default_exec, "workspace_mode": default_ws_mode,

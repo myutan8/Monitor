@@ -27,24 +27,15 @@ import updates
 import cli_updates
 from state_payload import _fit_state, _payload_size, event_page, turn_text_page, MAX_PAYLOAD_BYTES
 import dashboard_server as dashboard_server_loader
-if os.environ.get("ANTIGRAVITY_MONITOR_LOW_MEMORY") == "1" or "--low-memory" in sys.argv:
-    # Optional low-memory stdio transport for hosts that only need tools/resources.
-    # See lite_mcp.py: avoids importing the full mcp SDK (client transports, web stack, auth).
-    import lite_mcp
+from mcp.types import CallToolResult, TextContent
 
-    CallToolResult = lite_mcp.CallToolResult
-    TextContent = lite_mcp.TextContent
-    _MCPServer = lite_mcp.LiteMCPServer
-else:
-    from mcp.types import CallToolResult, TextContent
-
+try:
+    from mcp.server import MCPServer as _MCPServer
+except ImportError:
     try:
-        from mcp.server import MCPServer as _MCPServer
+        from mcp.server.mcpserver import MCPServer as _MCPServer
     except ImportError:
-        try:
-            from mcp.server.mcpserver import MCPServer as _MCPServer
-        except ImportError:
-            from mcp.server.fastmcp import FastMCP as _MCPServer
+        from mcp.server.fastmcp import FastMCP as _MCPServer
 
 PLUGIN_ROOT = pathlib.Path(__file__).resolve().parent
 APP_HTML_PATH = PLUGIN_ROOT / "ui" / "app.html"
@@ -74,8 +65,8 @@ PANE_META = {
     "ui": {"resourceUri": APP_URI},
     "com.google.antigravity/ui": {
         "entrypoints": [
-            {"type": "aux_pane", "title": "antigravity-codex-monitor"},
-            {"type": "global", "title": "antigravity-codex-monitor"},
+            {"type": "aux_pane", "title": "Monitor"},
+            {"type": "global", "title": "Monitor"},
         ]
     },
 }
@@ -170,7 +161,7 @@ def _state_error(exc):
 
 @mcp.tool(
     name="open_codex_monitor",
-    title="antigravity-codex-monitor",
+    title="Monitor",
     description=(
         "Open or restore this conversation's Monitor, submit a new Codex or DSH dispatch, or switch its follow-up "
         "mode. "
@@ -241,6 +232,19 @@ def open_codex_monitor(
 ) -> CallToolResult:
     if followup_mode not in ("", "auto", "timer", "event"):
         return _state_error(ValueError("followup_mode must be auto, timer or event"))
+    if conversation_id:
+        try:
+            import dispatch_gate
+            dispatch_gate.require_enabled(conversation_id)
+        except ValueError as exc:
+            message = str(exc)
+            payload = {"error": message}
+            code = getattr(exc, "code", "")
+            if code:
+                payload["code"] = code
+            if code == "dispatch_gate_closed":
+                payload["dispatch_enabled"] = False
+            return CallToolResult(content=[TextContent(type="text", text=message)], structuredContent=payload, isError=True)
     if prompt:
         return _route_result(lambda: routing.prepare(conversation_id, dispatch_id, prompt, cwd, mode,
                                                      effort, resume_session_id, codex_speed, codex_model,
@@ -1158,7 +1162,8 @@ def _route_result(action, conversation_id, focus_dispatch_id="", *, cwd="", foll
     except (ValueError, OSError, sqlite3.Error) as exc:
         message = str(exc)
         error = {"error": message}
-        if isinstance(exc, (routing.ModelPolicyError, routing.ResourceConflictError, routing.ParentRevisionError)):
+        code = getattr(exc, "code", "")
+        if isinstance(exc, (routing.ModelPolicyError, routing.ResourceConflictError, routing.ParentRevisionError)) or code:
             error["code"] = exc.code
             message = f"{exc.code}: {message}"
         if isinstance(exc, routing.ResourceConflictError):
@@ -1700,6 +1705,59 @@ def release_thread_lease(
         return CallToolResult(content=[TextContent(type="text", text=localize("已释放线程租约"))], structuredContent=result)
     except (OSError, ValueError, sqlite3.Error) as exc:
         return CallToolResult(content=[TextContent(type="text", text=str(exc))], structuredContent={"error": str(exc)}, isError=True)
+
+
+@mcp.tool(
+    name="set_dispatch_gate",
+    title="开启或关闭本对话派单 / Toggle dispatch gate",
+    description=(
+        "Panel-UI-only tool (visibility=['app']). Enable or disable new Monitor dispatches for one "
+        "conversation. Disabled by default; while disabled the backend rejects new dispatches, executor "
+        "switches, continuation rounds and auto-retries for that conversation. Existing task viewing, "
+        "approval replies, steering and cancellation remain available."
+    ),
+    meta=APP_ONLY_META,
+    annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+)
+def set_dispatch_gate(
+    conversation_id: Annotated[str, Field(description="Current conversation ID whose dispatch gate to change.")],
+    enabled: Annotated[bool, Field(description="True to allow new dispatches in this conversation; False to block them.")],
+) -> CallToolResult:
+    try:
+        import dispatch_gate
+        state = dispatch_gate.set_enabled(conversation_id, enabled)
+        context = _panel_context(conversation_id) or {}
+        payload = {"ok": True, **state, "context": context}
+        return CallToolResult(content=[TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))],
+                              structuredContent=payload)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        result = {"error": str(exc)}
+        return CallToolResult(content=[TextContent(type="text", text=str(exc))], structuredContent=result, isError=True)
+
+
+@mcp.tool(
+    name="clear_project_records",
+    title="清空分组的 Monitor 记录 / Clear project records",
+    description=(
+        "Panel-UI-only tool (visibility=['app']). Remove all Monitor ledger dispatch records belonging to "
+        "one sidebar project group. Never deletes disk files, project folders, or native Codex/DSH sessions. "
+        "First call with confirmation='' to get a confirmation token and record count; repeat with that token "
+        "to execute. Refuses when the group has pending/running dispatches."
+    ),
+    meta=APP_ONLY_META,
+    annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+)
+def clear_project_records(
+    project_key: Annotated[str, Field(description="Sidebar project group key (the part after 'p:' in group key).")],
+    confirmation: Annotated[str, Field(description="Empty for a preview token; the preview token to execute.")] = "",
+) -> CallToolResult:
+    try:
+        result = dashboard_server_loader.clear_project_monitor_records(project_key, confirmation)
+        return CallToolResult(content=[TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
+                              structuredContent=result)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        result = {"error": str(exc)}
+        return CallToolResult(content=[TextContent(type="text", text=str(exc))], structuredContent=result, isError=True)
 
 
 @mcp.resource(

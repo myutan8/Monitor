@@ -327,3 +327,82 @@ def result(**args):
         return deletion(**args)
     except (ValueError, OSError, sqlite3.Error) as exc:
         return {"error": str(exc)}
+
+
+def _job_project_key(row, resolve):
+    trace = json.loads(row["trace"]) if row["trace"] else {}
+    if not isinstance(trace, dict):
+        trace = {}
+    cwd = trace.get("workdir") or (trace.get("workspace_plan") or {}).get("directory") or row["cwd"] or ""
+    try:
+        return str(resolve(cwd)[0] or "").casefold()
+    except Exception:
+        return ""
+
+
+def clear_project_records(project_key, confirmation="", resolve=None):
+    """Remove Monitor ledger records for one project group, without touching disks.
+
+    Native Codex/DSH session logs, checkpoint files, and the project directory are
+    never deleted here. Only rows in the Monitor ledger (jobs/job_events and the
+    normal deletion bookkeeping used by finish_deletion) are removed.
+    """
+    if not isinstance(project_key, str) or not project_key.strip():
+        raise ValueError(localize("缺少项目分组标识"))
+    if resolve is None:
+        raise ValueError("project record cleanup requires a project identity resolver")
+    if os.environ.get("ANTIGRAVITY_MONITOR_VERIFY_READ_ONLY") == "1":
+        raise ValueError(localize("当前面板处于只读验证模式"))
+    wanted = project_key.strip().casefold()
+    path = dispatch_log.log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    recover_launcher_cleanup(path)
+
+    def plan(db):
+        if db is None:
+            raise ValueError(localize("Monitor 账本不可用"))
+        launches = dispatch_log.read(path)
+        launch_by_id = {
+            r["dispatch_id"]: r for r in launches
+            if isinstance(r, dict) and r.get("dispatch_id") and r.get("direction", "ag_to_codex") == "ag_to_codex"
+        }
+        rows = db.execute("SELECT id,conversation,executor,status,updated,cwd,trace FROM jobs").fetchall()
+        group = {}
+        for row in rows:
+            if _job_project_key(row, resolve) != wanted:
+                continue
+            trace = json.loads(row["trace"]) if row["trace"] else {}
+            if not isinstance(trace, dict):
+                trace = {}
+            native = (trace.get("session_id") or trace.get("resume_session_id")
+                      or trace.get("handoff_from") or "")
+            group[row["id"]] = Dispatch(row["executor"], native or "", row["conversation"],
+                                        row["status"], row["updated"])
+        if not group:
+            raise ValueError(localize("该分组没有可清空的 Monitor 记录"))
+        if any(entry.status not in ("completed", "failed", "aborted") for entry in group.values()):
+            raise ValueError(localize("该分组仍有未结束的派单，请等任务结束再清空"))
+        if any(launch_by_id.get(did, {}).get("status") == "running" for did in group):
+            raise ValueError(localize("该分组仍有正在运行的派单，请等任务结束再清空"))
+        try:
+            if db.execute("SELECT 1 FROM deleting_sessions LIMIT 1").fetchone():
+                raise ValueError(localize("有对话正在删除，请稍后再试"))
+        except sqlite3.OperationalError:
+            pass
+        revision = hashlib.sha256(json.dumps(
+            sorted((did, entry.status, entry.stamp) for did, entry in group.items()),
+            ensure_ascii=True).encode()).hexdigest()
+        return launches, group, revision
+
+    if not confirmation:
+        with routing.connection(True) as db, dispatch_log.locked(path.with_suffix(".json.os-lock")):
+            _launches, group, revision = plan(db)
+        return {"confirmation": revision, "count": len(group)}
+    with dispatch_log.locked(path.with_suffix(".deletion.lock")):
+        with routing.connection(True) as db, dispatch_log.locked(path.with_suffix(".json.os-lock")):
+            launches, group, revision = plan(db)
+            if confirmation != revision:
+                raise ValueError(localize("该分组的记录已有变化，请重新打开清空菜单确认"))
+            finish_deletion(db, group, launches)
+        recover_launcher_cleanup(path)
+    return {"cleared": True, "count": len(group), "dispatch_ids": list(group)}

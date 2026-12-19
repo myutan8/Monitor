@@ -1,11 +1,13 @@
 ---
 name: monitor-dispatch
-description: Use Antigravity Codex Monitor for scoped Codex or DeepSeek Harness work, including project reviews, implementation, tests, scripts, diagrams, follow-ups and executor changes.
+description: Use ONLY when the user explicitly asks to dispatch/delegate work to Codex or DeepSeek Harness (DSH) or to use the Monitor panel. Do not trigger for ordinary direct coding, data analysis, batch processing, scripts, reviews or follow-ups unless the user explicitly requested Monitor delegation.
 ---
 
 # Monitored dispatch
 
 Use the registered Monitor tools and the current receipt for dispatch, permissions and follow-up. Respect the user's preferences. Older standalone skills may describe a different server, sandbox, set of models or way to resume. For Monitor, use this workflow even when an older skill is present.
+
+**Activation rule: Monitor dispatch is strictly opt-in.** If the user did not explicitly ask to dispatch/delegate to Codex or DSH, to open/use Monitor, or to continue an existing Monitor dispatch, do not call any Monitor tools; complete the task directly with your normal tools. A task being large, mechanical, data-heavy, a batch job, or similar to the cases below is NOT permission to dispatch.
 
 Before submitting, tell the user the goal, target directory and file scope. For scripts, tests, batch jobs and generated visuals, include the required output format and an acceptance check. Use read-only review for plans and architecture. Ask the worker to return changed paths, commands run, test results and remaining issues. Verify them in the actual directory and report the result in the user's language. Obtain permission before applying worktree changes to the main checkout or deleting user work.
 

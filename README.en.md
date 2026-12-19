@@ -1,12 +1,12 @@
-# Monitor 1.0
+# Monitor 1.1
 
 **Local-first task panel for Codex and DeepSeek Harness (DSH), with enhanced orchestration, permissions, approvals, retries, and half-automatic CodexPanel account-switch awareness.**
 
-Project version: **1.0.0** · Compatibility base: `antigravity-codex-monitor 2.8.6` · MIT License
+Project version: **1.1.0** · Compatibility base: `antigravity-codex-monitor 2.8.6` · MIT License
 
-> This is a locally enhanced branch of the open-source project [antigravity-codex-monitor](https://github.com/Lyl101010/antigravity-codex-monitor) by Lyl101010 (v2.8.6). The GitHub release version is **Monitor 1.0.0**; `plugin/plugin.json` keeps `2.8.6` for upstream update compatibility. The release package contains **no credentials, accounts, ledgers, logs, or real screenshots**; all screenshots and examples are synthetic.
+> This is a locally enhanced branch of the open-source project [antigravity-codex-monitor](https://github.com/Lyl101010/antigravity-codex-monitor) by Lyl101010 (v2.8.6). The GitHub release version is **Monitor 1.1.0**; the plugin manifest version tracks Monitor (compatibility base: `antigravity-codex-monitor 2.8.6`). The release package contains **no credentials, accounts, ledgers, logs, or real screenshots**; all screenshots and examples are synthetic.
 
-![Monitor 1.0 overview](docs/images/monitor-1.0-overview.png)
+![Monitor 1.1 overview](docs/images/monitor-1.0-overview.png)
 
 ## Highlights
 
@@ -19,6 +19,10 @@ Project version: **1.0.0** · Compatibility base: `antigravity-codex-monitor 2.8
 - **Model fingerprint v2**: 300 random integers (1–9), 2-run baseline, JSD thresholds 0.025 / 0.05, optional reference-distribution library, legacy v1 migration.
 - **Half-automatic CodexPanel 1.2 linkage**: reads CodexPanel's cached quota and switch log (read-only); when 5h remaining ≤6%, enters "plan to switch" (amber banner, pauses Codex auto-retry). After you switch in CodexPanel, Monitor detects `auth.json`/`switch_log.json`, refreshes quota and resumes retries. Release threshold >10%. It never writes `auth.json` and never switches accounts by itself.
 - **Performance / observability / ops**: state and panel-context caches, background quota scanner, `/healthz`, `/readyz`, `/api/metrics`, request duration headers, graceful shutdown, port ownership fix (embedded HTTP no longer double-binds 18423), Windows start/stop/status/deploy scripts with rollback.
+
+## Dispatch gate (default closed)
+
+New conversations cannot dispatch until you open the Monitor pane and click the `开启派单` chip at the bottom of the composer for that conversation (it turns into `派单已开启`). The switch only permits dispatch; you still have to explicitly ask to delegate. While closed, the backend rejects new dispatches, executor switches, continuation rounds and auto-retries (viewing, approvals, steering, cancellation and manual retry stay available). The setting is stored per conversation in `~/.codex/monitor-dispatch-gates.json`; opening the page itself does not arm it. The bundled rules are strictly opt-in.
 
 ## Quick Start
 
@@ -55,8 +59,3 @@ node tests/embedded_smoke.mjs http://127.0.0.1:18424/
 ## Attribution & License
 
 MIT License. Based on `antigravity-codex-monitor` by Lyl101010 (MIT). Not affiliated with OpenAI, Google, DeepSeek, or other vendors. Use at your own risk; see [docs/DISCLAIMER.md](docs/DISCLAIMER.md).
-
-
-## Low-memory mode (optional)
-
-Set `ANTIGRAVITY_MONITOR_LOW_MEMORY=1` or append `--low-memory` to the Monitor MCP server arguments. A lightweight stdio JSON-RPC transport replaces the full `mcp` SDK import; all 51 tool schemas and the UI resource are byte-for-byte identical to the SDK mode. Measured per MCP process (after initialize + tools/list): working set 77.0 → 45.8 MB, private commit 61.8 → 35.5 MB. Restart the host/MCP to take effect; remove the flag to revert.

@@ -1,10 +1,10 @@
-# Monitor 1.0 使用指南
+# Monitor 1.1 使用指南
 
 ## 1. 打开面板
 
 - **Antigravity 嵌入面板**：安装插件并重启 Antigravity 后，在 Antigravity 中打开 Monitor 侧栏/全局面板。
 - **独立浏览器面板**：运行 `.venv\Scripts\python -B plugin\dashboard_server.py --port 18423`，打开 <http://127.0.0.1:18423/>（或使用 `ops\start-monitor.ps1`）。
-- 页面左下角显示 `Monitor v1.0`。旧版 Antigravity MCP 进程需要重启/重新加载才会出现新增面板工具。
+- 页面左下角显示 `Monitor v1.1`。旧版 Antigravity MCP 进程需要重启/重新加载才会出现新增面板工具。
 
 ## 2. 基本任务查看
 
@@ -141,12 +141,41 @@
 更多问题见 [FAQ.md](FAQ.md)。
 
 
-## 11. 低内存模式（可选）
+## 11. 对话级派单硬开关（默认关闭）
 
-- 适合想要更低常驻内存的用户。启用后 Monitor MCP 使用轻量 stdio JSON-RPC 传输层，不加载完整 `mcp` SDK；工具与 Monitor UI 行为保持一致。
-- 启用：MCP 参数加 `--low-memory`，或环境变量 `ANTIGRAVITY_MONITOR_LOW_MEMORY=1`。
-  - Codex：`~/.codex/config.toml` → `[mcp_servers.monitor]` → `args` 数组追加 `"--low-memory"`。
-  - Antigravity：已安装插件的 `mcp_config.json` → `mcpServers.monitor.env` 加 `"ANTIGRAVITY_MONITOR_LOW_MEMORY": "1"`。
-- 修改后需要重启对应宿主/MCP 才会生效；已启动的旧 MCP 进程不会自动切换。
-- 如果不用 Antigravity 的事件推送，可以把 follow-up 模式设为 `timer` 并关闭对应 sidecar，再省一份约 20 MB 的进程。
-- 标准模式随时可回退：去掉 `--low-memory` / 环境变量并重启 MCP 即可。
+- 新对话默认不能派单。需要派单时，先手动打开该对话的 Monitor 面板，点击顶部 Codex/DSH 选择器右侧的 **`▶ 开启派单`**，变成 **`● 派单已开启`**；只对当前对话生效，再点一次关闭。
+- 同一对话仍有两个条件：开关已开启 + 你明确要求交给 Codex/DSH 或用 Monitor 派单。只说“帮我做数据审计/写脚本/改代码”不会派单；开启后中途说“直接做，不要派单”也会直接做。
+- 未开启时：不会创建待派单、不会弹执行器选择、不会因模型调用而打开面板；切换执行器、续派和自动重试也会被拒绝/暂停；查看状态、回答已有任务问题/审批、插队、中止、手动重试仍可用。
+- 已停止的任务要重派需要先开启开关；要停止正在跑的任务说“中止当前派单”或点面板停止按钮。
+- 状态保存在 `~/.codex/monitor-dispatch-gates.json`（重启保留）；想全部关闭可在每个对话点回关闭，或停止 Monitor 后删除该文件。
+- 侧边栏：621–1080px 宽度打开对话列表时改为并排推挤内容（不遮挡聊天），不超过 620px 才用覆盖式抽屉；窄宽度按钮显示「开启 / 已开启」。
+- 可用 `POST /api/dispatch-gate`（同源 + `X-Monitor-Action: dispatch_gate`，JSON `{conversation_id, enabled}`）脚本化管理。
+
+
+## 12. 删除任务记录与右键菜单
+
+- 删除单条对话记录有两种方式：
+  1. 选中对话 → 面板右上角 `⋯` → `⌫ 删除当前任务记录…`；
+  2. 在左侧对话列表的某条对话上**右键** → 浮出小菜单 → `⌫ 删除任务记录…`（会自动选中该对话并打开同一删除预览）。
+- 弹窗会显示 Session / Dispatch 和“将删除原生会话及 N 条 Monitor 派单记录”；点危险按钮后需在 5 秒内**再点一次**确认，删除不可恢复。
+- 侧栏的文件夹（如 Monitor / test-workspace）只是按任务 `cwd` 自动归类的**项目分组**，不是 Monitor 管理的真实文件夹；Monitor 没有“删除整个文件夹分组”的按钮。要清空一组，只能逐个删除该组下的对话记录；Monitor 不会删除磁盘上的工作目录或文件。
+
+
+## 13. 右键文件夹分组：清空该分组的 Monitor 记录
+
+- 在左侧对话列表的**文件夹图标/分组标题**（如 `Monitor`、`test-workspace`）上右键 → `🧹 清空此分组的 Monitor 记录…`。
+- 弹窗会显示该分组项目标识和将清除的 Monitor 派单记录条数；点击危险按钮后需 **5 秒内再点一次**确认。
+- **只删除 Monitor 账本（`antigravity-monitor.sqlite`）里归到该分组的 job/job_events 等记录**；不会删除磁盘文件夹、项目文件或 Codex/DSH 原生会话日志，也不会删除其他分组的记录。
+- 若分组内还有 pending/running 派单，会拒绝清空并提示等任务结束；删光记录后该分组会自动从侧栏消失。
+- 若分组是按自定义 DSH 工作区逻辑形成的 `conversation:...` 分组，菜单会显示“不支持按项目清空”，请改用逐条会话删除。
+- 实现：app-only MCP 工具 `clear_project_records(project_key, confirmation)`（工具总数 53）+ `POST /api/project/clear`；`conversation_delete.clear_project_records` 计算分组内全部 job、校验均为终态、返回确认 token，确认时复用 `finish_deletion` 账本清理逻辑。
+
+
+## 14. 执行权限/审批/模型说明与弹层定位
+
+- Monitor 的执行权限三档按执行器自动映射：
+  - Codex：`仅可查看` → `sandbox=read-only` + `approvalPolicy=on-request`；`工作区内修改` → `sandbox=workspace-write` + `approvalPolicy=on-request`；`完全权限` → `danger-full-access` + `never`。
+  - DSH：同上对应 `--permission-mode read-only/workspace-write/danger-full-access`，审批 `--approval-policy ask/ask/never`。
+- Codex 原生「请求批准 / 帮我批准」是 Codex 自己的审批策略文案，不等同于 Monitor 三档；Monitor 只对非完全权限统一使用 `on-request`，另有独立「工具箱 → 审批策略」（`ask_all/auto_readonly/auto_all/deny_all`）。DSH 自带的「自动审查 EXP」未接入 Monitor。
+- 模型按下一次派单路由选择：Codex 用 Codex 模型设置，DSH 用 DSH 模型设置；后端分别存 `requested_codex_model` / `requested_dsh_model`，单次同时传两者会被拒绝；错误路由的模型覆盖也会被拒绝。
+- 模型/速度/工作区/执行权限弹层改为固定定位并由 `positionPopup` 锚定到各自触发按钮的正上方（水平限制在视口内，底部距按钮约 8px），不再偏移到面板左上角。UI 冒烟新增权限弹层位置断言。

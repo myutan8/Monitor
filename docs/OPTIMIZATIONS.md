@@ -1,6 +1,6 @@
-# Monitor 1.0 优化说明
+# Monitor 1.1 优化说明
 
-本文按模块说明 Monitor 1.0.0 相对上游 `antigravity-codex-monitor 2.8.6` 的主要优化与修复，便于使用者、维护者与安全审查者快速了解改动范围。
+本文按模块说明 Monitor 1.1.0 相对上游 `antigravity-codex-monitor 2.8.6` 的主要优化与修复，便于使用者、维护者与安全审查者快速了解改动范围。
 
 ## 1. 前端渲染与交互
 
@@ -89,26 +89,53 @@
 
 ## 10. 测试
 
-- Python 30 项（含权限默认与 job 快照、阈值/迟滞、额度合并、切换检测/防重复、计划期 pause、租约生命周期/过期、审批只读/未知标签/超时、重试分类/死信/手动重试/启动失败死信等）。
+- Python 33 项（含权限默认与 job 快照、阈值/迟滞、额度合并、切换检测/防重复、计划期 pause、租约生命周期/过期、审批只读/未知标签/超时、重试分类/死信/手动重试/启动失败死信等）。
 - Node 6 项（bridge 协议分帧/缓冲/上限、sync 投影）。
 - 浏览器 UI smoke（布局 320–1280、模型菜单、权限菜单、重试/审批抽屉等）。
 - 嵌入 MCP Apps smoke（增量渲染焦点保持、懒渲染、待选择弹窗、问答、压缩、历史分页、完整文本、默认配置、删除预览、租约横幅/释放、重试抽屉、审批保存、模型路由、账号切换横幅）。
 
 
-## 11. 低内存模式（可选，2026-12-18）
+## 11. 对话级派单硬开关（默认关闭，2026-12-19）
 
-- 背景：`mcp` 2.3.0 SDK 的 `MCPServer` 导入会连带加载 `mcp_types`、Starlette、uvicorn、Auth/OAuth、客户端传输等；单独 import `mcp.server` 实测工作集 16.4 → 65.2 MB、私有 8.2 → 51.7 MB，而 Monitor 只需要 stdio JSON-RPC + 工具 + 一个 UI 资源。
-- 新增 `plugin/lite_mcp.py`：轻量 `LiteMCPServer` / `CallToolResult` / `TextContent`：
-  - 装饰器与 MCPServer 兼容（`tool` / `resource`）；用 Pydantic `create_model` 从函数签名 + `Annotated[..., Field]` 生成与 SDK 完全一致的 inputSchema（51 个工具逐字段比对 0 差异）；
-  - stdio 换行分隔 JSON-RPC：initialize（协议版本协商：已知版本回显，其他回退 2025-11-25）、notifications/initialized、ping、tools/list、tools/call、resources/list、resources/read、resources/templates/list、prompts/list；
-  - tools/call 在 daemon 线程执行（async 工具用 `asyncio.run`），不阻塞读循环；工具异常包装为 `isError: true` 结果；
-  - 资源读取返回与 SDK 一致的 `{uri, mimeType, text, _meta}`；响应用 UTF-8 字节写出，避免 Windows 控制台编码问题。
-- `plugin/server.py`：当 `ANTIGRAVITY_MONITOR_LOW_MEMORY=1` 或命令行 `--low-memory` 时用 `lite_mcp` 替代 `mcp.types` / `mcp.server`；默认行为不变（标准 SDK）。
-- `install.py`：安装器在重建启动参数时保留 `--low-memory`（与 `--enable-http` 一样）；已安装 `mcp_config.json` 的 env 中可写 `ANTIGRAVITY_MONITOR_LOW_MEMORY=1`。
-- Codex 侧可在 `~/.codex/config.toml` 的 `[mcp_servers.monitor].args` 加 `--low-memory`。
-- 验证：新增 `tests/test_lite_mcp.py`（与 SDK 的 tools/resources 全量 JSON 对比；真实 stdio 握手、tools/list、resources/read、get_approval_policy、ping）；官方 `mcp` 客户端 `stdio_client + ClientSession` 成功初始化（协议协商到 2025-11-25）、列出 51 工具、读 UI 资源、调用工具；总 Python 测试 32 项通过。
-- 内存（同一脚本同机测量，子进程真实私有/工作集）：
-  - 标准：启动后 75.3 MB WS / 60.0 MB 私有；initialize + tools/list 后 77.0 MB / 61.8 MB；
-  - 低内存：启动后 43.4 MB WS / 34.0 MB 私有；initialize + tools/list 后 45.8 MB / 35.5 MB；
-  - 每 MCP 进程节省约 30 MB 工作集、26 MB 私有提交。
-- 局限：低内存模式只覆盖 Monitor 当前用到的协议子集；不使用 SDK 的取消/进度/分页扩展；正式启用前已用官方 SDK 客户端验证，但宿主若依赖未实现的协议扩展会自动回退（去掉开关即可）。
+- 背景：仅靠提示词规则无法 100% 防止模型误解后主动调用 `open_codex_monitor`；用户希望“在某个对话里手动启动 Monitor 后才允许派单”。
+- 新增 `plugin/dispatch_gate.py`：按 `conversation_id` 记录开关状态，默认关闭（缺失/损坏文件 fail closed）；状态保存到 `~/.codex/monitor-dispatch-gates.json`（文件锁 + 原子替换，不影响 SQLite schema）。`DispatchGateClosed` 带 `code = "dispatch_gate_closed"`。
+- 后端硬门禁：
+  - `routing.prepare`、`routing.choose`、`routing.continue_dispatch` 顶部 `require_enabled(conversation)`；`server.open_codex_monitor` 在 prompt/空打开分支前先检查，返回 `isError` 与 `{error, code: "dispatch_gate_closed", dispatch_enabled: false}`；不创建 pending、不弹执行器选择、不打开面板。
+  - `orchestration.process_retry_tick` 对 gate 关闭的对话跳过自动重试（summary.paused 计数，保持 scheduled）；手动重试/放弃仍可用。
+  - `routing.context_with_cli` 返回 `dispatch_enabled`（异常时 fail closed 为 false）；`app-template` 的 `ctxKeys` 同步。
+- 面板/API：
+  - app-only MCP 工具 `set_dispatch_gate(conversation_id, enabled)`（`meta.ui.visibility=["app"]`，仅面板可调用）；返回 `{ok, conversation_id, dispatch_enabled, updated_ms, context}`。
+  - `POST /api/dispatch-gate`（JSON `{conversation_id, enabled}`，需 `X-Monitor-Action: dispatch_gate` 与同源 Origin）；成功后 `invalidate_panel_context()` 并返回最新 context。
+  - 顶部 Codex/DSH 选择器右侧新增 `#dispatchGateBtn`：`▶ 开启派单` / `● 派单已开启`；点击调用相应 transport，toast 提示，状态随轮询同步。打开 Monitor 页面不算开启；只读查看/诊断不需要开启。
+  - 检查过 320–1280 宽度：放在顶部 Codex/DSH 选择器右侧；720px 以下标签缩短为「开启 / 已开启」，320–1280px 均无横向溢出。
+- 语义：关闭阻止新派单、执行器切换、续派、自动重试；已有运行任务不杀，查看/回答审批问题/steer/cancel/手动重试保留；开启后仍须用户明确要求才派单。
+- 规则层（已安装插件 + 发布包同步）：`plugin/rules/AGENTS.md` 和 `monitor-dispatch/SKILL.md` 明确 **strictly opt-in**，删除“无需用户提醒、默认主动派单”的措辞；普通任务（实现、数据审计、批处理、脚本、审查、图表）不得触发 Monitor 工具。
+- 测试：新增单元测试 `test_dispatch_gate_defaults_closed_and_persists_per_conversation`、`test_dispatch_gate_blocks_new_dispatch_switch_and_continue`、`test_retry_tick_respects_dispatch_gate`；Python 33 项通过。嵌入冒烟新增 `set_dispatch_gate` 开关交互（开启→关闭→再开启）；UI 冒烟在 `ui-console-selftest` 上通过 HTTP 临时开启以验证执行器切换，结束后关闭，320px 布局无溢出；MCP stdio 探针验证关闭时 `open_codex_monitor`/`set_monitor_executor` 返回 `dispatch_gate_closed` 且不产生任务，开启后 `open_codex_monitor` 返回 pending、上下文 `dispatch_enabled=true`；工具总数 52。
+- 实测（部署后）：`/api/panel-context` 默认 `dispatch_enabled=false`；POST 开启/关闭返回并刷新 context 正确；`html_bytes=454277`、`tools=52`；18423 正常。
+
+
+### 11.1 按钮位置与侧边栏布局调整（2026-12-19）
+
+- 派单开关移到顶部 **Codex/DSH 选择器右侧**；关闭时显示 `▶ 开启派单`（≤720px 显示 `▶ 开启`），开启显示 `● 派单已开启`（≤720px 显示 `● 已开启`），颜色区分可操作状态。
+- 修复窄容器侧边栏遮挡：在 621–1080px 宽度，打开对话列表时 `.app.rail-open` 改为 `grid-template-columns: 240px minmax(0,1fr)`，侧栏参与网格布局把主内容推到右边（不再 `position:absolute` 覆盖、隐藏遮罩与阴影）；≤620px 才保留抽屉覆盖。UI 冒烟在 900/680px 打开侧栏断言 `main.left >= rail.right - 1` 且无横向溢出；320/480px 保持原有移动端行为。
+- 构建产物 `app.html` 454,277 字节；部署备份 `runtime/backups/deploy-20261219-020139`。
+
+### 11.2 显示名称与图标（2026-12-19）
+
+- `plugin/plugin.json`：`displayName` 从 `antigravity-codex-monitor` 改为 `Monitor`；`name` 保持不变（安装器/技能/hook 兼容）。
+- `server.py`：`PANE_META` 中 `aux_pane`/`global` entrypoint title 改为 `Monitor`；`open_codex_monitor` 工具 title 改为 `Monitor`；内部 MCP server name/ APP_URI 保持不变。
+- `plugin/assets/logo.svg` 用 `plugin/ui/icons/monitor-icon-redrawn.svg` 覆盖（与 Monitor UI 左上角品牌图标一致）；发布包同步。
+- 需重启/重载 Antigravity 插件后可见新名称与图标。
+
+### 11.3 会话右键删除菜单（2026-12-19）
+
+- 侧栏 `.session` 项监听 `contextmenu`：右键阻止默认菜单，在鼠标位置显示固定定位的 `#sessionContextMenu`（含会话标题和 `⌫ 删除任务记录…`），点击外部/Esc/其它菜单时关闭。
+- 点击右键菜单项先 `selectSession(会话, 对话)` 选中该条，再打开原有删除预览弹窗（范围计算 + 二次确认不变），复用现有删除逻辑。
+- 冒烟测试覆盖：UI 冒烟在真实页面右键打开/点击外部关闭；嵌入冒烟右键菜单出现并点击后成功出现删除预览弹窗（`确认永久删除`）；`html_bytes=456551`，部署备份 `deploy-20261219-023935`。
+
+### 11.4 右键清空项目分组记录（2026-12-19）
+
+- 后台：`conversation_delete.clear_project_records(project_key, confirmation, resolve)`：按 job 的有效工作目录经 `repo_identity` 映射到 project_key，聚合该分组的全部 jobs；存在 pending/running 或 deleting_sessions 时拒绝；preview 返回 `{confirmation,count}`，确认校验 token 后复用 `finish_deletion` 仅删除 Monitor 账本记录（jobs/job_events、回执索引等），不调用 `delete_codex`/`delete_dsh`，不删除磁盘文件或原生日志。
+- 接口：`POST /api/project/clear`（同源 + `X-Monitor-Action: project_clear`，JSON `{project_key, confirmation}`）；app-only MCP 工具 `clear_project_records` 走同一函数（工具总数 53）。
+- 面板：右键 `.proj-head` 弹出同一上下文菜单 → `🧹 清空此分组的 Monitor 记录…` → 预览弹窗说明“只删 Monitor 账本、不删磁盘/原生日志” → 二次确认（5 秒内再次点击）。删光后分组自动消失；`conversation:` 类自定义分组禁用该操作并提示。
+- 测试：Python 34 项通过（新增 `test_clear_project_records_preview_confirm_and_safety`：预览计数、错误 token、正确删除、其他分组保留、运行中分组拒绝）；UI 冒烟验证文件夹右键菜单打开/关闭；嵌入冒烟验证预览→二次确认→调用 `clear_project_records` 完成。

@@ -440,6 +440,106 @@ class OrchestrationTests(unittest.TestCase):
             self.assertEqual(row["dead_letter"], 1)
             self.assertIn("thread busy", row["last_error"])
 
+    def test_dispatch_gate_defaults_closed_and_persists_per_conversation(self):
+        import dispatch_gate
+        self.assertFalse(dispatch_gate.is_enabled("conv-gate"))
+        with self.assertRaises(dispatch_gate.DispatchGateClosed) as caught:
+            dispatch_gate.require_enabled("conv-gate")
+        self.assertEqual(caught.exception.code, "dispatch_gate_closed")
+        changed = dispatch_gate.set_enabled("conv-gate", True)
+        self.assertTrue(changed["dispatch_enabled"])
+        self.assertTrue(dispatch_gate.is_enabled("conv-gate"))
+        self.assertFalse(dispatch_gate.is_enabled("conv-other"))
+        self.assertTrue(dispatch_gate.gate_path().is_file())
+        dispatch_gate.set_enabled("conv-gate", False)
+        self.assertFalse(dispatch_gate.is_enabled("conv-gate"))
+
+    def test_dispatch_gate_blocks_new_dispatch_switch_and_continue(self):
+        import dispatch_gate
+        with self.assertRaises(dispatch_gate.DispatchGateClosed):
+            self.routing.prepare("conv-gate", "gate-job-1", "prompt", self.tmp.name,
+                                 mode="read-only", effort="low", followup_mode="timer")
+        with self.routing.connection() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM jobs WHERE id='gate-job-1'").fetchone())
+        with self.assertRaises(dispatch_gate.DispatchGateClosed):
+            self.routing.choose("conv-gate", "dsh")
+        with self.assertRaises(dispatch_gate.DispatchGateClosed):
+            self.routing.continue_dispatch("conv-gate", "job-a", "gate-child", "hello")
+        dispatch_gate.set_enabled("conv-gate", True)
+        with mock.patch.object(self.routing, "executable", return_value=True), \
+                mock.patch.object(self.routing, "reap_interrupted", return_value=None), \
+                mock.patch.object(self.routing, "start_job") as start_job:
+            receipt = self.routing.prepare("conv-gate", "gate-job-1", "prompt", self.tmp.name,
+                                           mode="read-only", effort="low", followup_mode="timer")
+            self.assertEqual(receipt["status"], "pending")
+            start_job.assert_not_called()
+        dispatch_gate.set_enabled("conv-gate", False)
+        with self.assertRaises(dispatch_gate.DispatchGateClosed):
+            self.routing.choose("conv-gate", "dsh", "gate-job-1")
+
+    def test_retry_tick_respects_dispatch_gate(self):
+        import account_bridge
+        import dispatch_gate
+        with self.routing.connection(True) as db:
+            cols = [r[1] for r in db.execute("PRAGMA table_info(jobs)")]
+            base = dict(db.execute("SELECT * FROM jobs WHERE id='job-a'").fetchone())
+            row = {c: base.get(c) for c in cols}
+            row.update(id="gate-due", conversation="conv-gate", executor="codex", mode="read-only",
+                       status="failed", attempt_count=1, max_attempts=3, retry_state="scheduled",
+                       dead_letter=0, next_retry_ms=1, trace=json.dumps({"events": []}))
+            db.execute(f"INSERT INTO jobs ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})", [row[c] for c in cols])
+        with mock.patch.object(account_bridge, "switch_plan_active", return_value=False), \
+                mock.patch.object(self.routing, "start_job") as start_job:
+            summary = self.o.process_retry_tick(launch=True)
+            self.assertGreaterEqual(summary["paused"], 1)
+            self.assertEqual(summary["launched"], 0)
+            start_job.assert_not_called()
+        dispatch_gate.set_enabled("conv-gate", True)
+        with mock.patch.object(account_bridge, "switch_plan_active", return_value=False), \
+                mock.patch.object(self.routing, "start_job") as start_job:
+            summary = self.o.process_retry_tick(launch=True)
+            self.assertEqual(summary["launched"], 1)
+            start_job.assert_called_once()
+
+    def test_clear_project_records_preview_confirm_and_safety(self):
+        import conversation_delete
+
+        def resolver(cwd):
+            text = str(cwd or "")
+            return (text.casefold(), text, pathlib.PureWindowsPath(text).name if text else "", False)
+
+        with self.routing.connection(True) as db:
+            cols = [r[1] for r in db.execute("PRAGMA table_info(jobs)")]
+            base = dict(db.execute("SELECT * FROM jobs WHERE id='job-a'").fetchone())
+
+            def add(job_id, cwd, status):
+                row = {c: base.get(c) for c in cols}
+                row.update(id=job_id, conversation="conv-project-test", cwd=cwd, executor="codex",
+                           mode="read-only", status=status, updated=2, trace=json.dumps({"events": []}))
+                db.execute(f"INSERT INTO jobs ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})",
+                           [row[c] for c in cols])
+
+            add("proj-a-1", r"C:\fake\ProjA", "completed")
+            add("proj-a-2", r"C:\fake\ProjA", "aborted")
+            add("proj-b-1", r"C:\fake\ProjB", "completed")
+        preview = conversation_delete.clear_project_records(r"C:\FAKE\proja", resolve=resolver)
+        self.assertEqual(preview["count"], 2)
+        self.assertTrue(preview["confirmation"])
+        with self.assertRaises(ValueError):
+            conversation_delete.clear_project_records(r"C:\FAKE\proja", confirmation="wrong", resolve=resolver)
+        done = conversation_delete.clear_project_records(
+            r"C:\FAKE\proja", confirmation=preview["confirmation"], resolve=resolver)
+        self.assertTrue(done["cleared"])
+        self.assertEqual(done["count"], 2)
+        with self.routing.connection() as db:
+            ids = {row[0] for row in db.execute("SELECT id FROM jobs")}
+            self.assertNotIn("proj-a-1", ids)
+            self.assertNotIn("proj-a-2", ids)
+            self.assertIn("proj-b-1", ids)
+            self.assertIn("job-a", ids)
+        with self.assertRaises(ValueError):
+            conversation_delete.clear_project_records(str(self.tmp.name).casefold(), resolve=resolver)
+
 
 class AccountBridgeTests(unittest.TestCase):
     def setUp(self):

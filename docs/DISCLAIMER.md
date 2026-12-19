@@ -2,7 +2,7 @@
 
 ## 1. 项目性质
 
-Monitor 1.0.0 是一个**第三方、本地运行的开源增强工具**，基于开源项目 [antigravity-codex-monitor](https://github.com/Lyl101010/antigravity-codex-monitor)（作者 Lyl101010，MIT License）的 v2.8.6 代码与架构进行本地增强。
+Monitor 1.1.0 是一个**第三方、本地运行的开源增强工具**，基于开源项目 [antigravity-codex-monitor](https://github.com/Lyl101010/antigravity-codex-monitor)（作者 Lyl101010，MIT License）的 v2.8.6 代码与架构进行本地增强。
 
 本项目与 OpenAI、Anthropic、Google（Antigravity）、DeepSeek 等公司没有任何关联、合作或背书关系；文中提及的产品名称仅用于说明兼容性。
 

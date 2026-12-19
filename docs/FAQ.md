@@ -1,9 +1,9 @@
-# Monitor 1.0 常见问题（FAQ）
+# Monitor 1.1 常见问题（FAQ）
 
 ## 版本与安装
 
-**Q1：为什么项目叫 Monitor 1.0，但界面/插件里还有 2.8.6？**
-本项目是基于开源 `antigravity-codex-monitor 2.8.6` 的本地增强分支。GitHub 发布版本编号为 **Monitor 1.0.0**；为了兼容上游插件加载和更新检查，`plugin/plugin.json` 保留兼容版本 `2.8.6`，界面底部显示 `Monitor v1.0`。
+**Q1：项目版本 Monitor 1.1.0 与 2.8.6 是什么关系？**
+本项目是基于开源 `antigravity-codex-monitor 2.8.6` 的本地增强分支。当前版本为 **Monitor 1.1.0**（`VERSION`、`plugin/plugin.json`、界面底部 `Monitor v1.1` 同步）；2.8.6 是上游兼容基线代号。
 
 **Q2：发布包会不会带出我的账号、Token 或聊天记录？**
 不会。发布包只包含源码、预编译 UI、文档、测试、示例和合成截图。它不包含 `accs/`、`auth.json`、账本 SQLite、会话 rollout、日志、备份、真实截图或 CodexPanel 本地数据。首次运行后数据只写入你本机（`~/.codex`、`%LOCALAPPDATA%\CodexPanel` 等）。
@@ -94,9 +94,13 @@ Monitor 旧额度来自上一个账号的 rollout 记录；1.0 会读取 CodexPa
 检查 18423 是否被别的程序占用；`ops\status-monitor.ps1` 应显示 `dashboard_server.py --port 18423`。如果只有旧的嵌入 HTTP 监听，`ops\start-monitor.ps1` 会请求它释放后再启动独立 dashboard；无关进程会被拒绝，不会误杀。
 
 
-## 资源与内存
+## 派单安全
 
-**Q25：怎么降低 Monitor 的内存占用？**
-- 可启用低内存模式：MCP 参数加 `--low-memory`，或 MCP 环境变量设 `ANTIGRAVITY_MONITOR_LOW_MEMORY=1`（Codex 在 `~/.codex/config.toml` 的 `[mcp_servers.monitor].args` 里加，Antigravity 在插件 `mcp_config.json` 的 `env` 里加）。实测单个 MCP 进程约从 77 MB 工作集降到 46 MB。
-- 只保留实际使用的宿主上的 Monitor MCP 注册；不用 Antigravity 事件通知时把 follow-up 改为 timer / 关闭 sidecar。
-- 详细测量与原理见 [OPTIMIZATIONS.md](OPTIMIZATIONS.md#11-低内存模式可选2026-12-18)。
+**Q25：为什么我打开 Monitor 页面还不能派单？**
+新对话默认「开启派单」，这是后端的硬门禁，不是 bug。请在 Monitor 面板顶部 Codex/DSH 选择器右侧点 `▶ 开启派单` 变成 `● 派单已开启`；仅对当前对话生效。只打开面板/只读查看不需要开启，但不会创建任何派单。
+
+**Q26：开启了开关是不是就会自动派单？**
+不会。开关只是允许；仍需你明确说“派给 Codex/DSH/用 Monitor”。开启后说“你直接做，不要派单”仍会直接做。想彻底禁止再点一次开关关闭。关闭时不会杀掉正在跑的任务；要停请说“中止当前派单”或点停止。
+
+**Q27：未开启时模型硬要调用会怎样？**
+后端直接拒绝，返回 `dispatch_gate_closed`；不创建 pending 任务、不弹执行器选择框、不自动打开 Monitor。当前对话的执行器切换、续派、自动重试也暂停；查看/诊断/审批回复/插队/中止/手动重试仍可用。

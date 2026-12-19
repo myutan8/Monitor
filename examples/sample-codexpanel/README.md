@@ -1,6 +1,6 @@
 # Sample CodexPanel state（占位示例）
 
-这里演示 Monitor 1.0 只读的 CodexPanel 状态文件格式，方便查看半自动联动如何判断额度、检测切号。
+这里演示 Monitor 1.1 只读的 CodexPanel 状态文件格式，方便查看半自动联动如何判断额度、检测切号。
 
 **所有内容都是虚构演示值：账号 `demo@example.com`、账号 ID `demo-account-id`、令牌 `DEMO_ONLY_NOT_A_REAL_TOKEN` 均非真实数据。**
 

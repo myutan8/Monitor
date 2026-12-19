@@ -1,6 +1,6 @@
-# Monitor 1.0 安装与升级
+# Monitor 1.1 安装与升级
 
-本文适用于 `Monitor-1.0.0` 发布包（兼容基线 `antigravity-codex-monitor 2.8.6`，MIT）。
+本文适用于 `Monitor-1.1.0` 发布包（兼容基线 `antigravity-codex-monitor 2.8.6`，MIT）。
 
 ## 1. 环境要求
 

@@ -1,21 +1,21 @@
 <div align="center">
 
-# Monitor 1.0
+# Monitor 1.1
 
 **面向 Codex 与 DeepSeek Harness (DSH) 的本地任务面板 · 租约 / 审批 / 重试调度增强版**
 
-项目版本：**1.0.0** · 兼容基线：`antigravity-codex-monitor 2.8.6` · License: MIT
+项目版本：**1.1.0** · 兼容基线：`antigravity-codex-monitor 2.8.6` · License: MIT
 
 </div>
 
-> 本项目是基于开源项目 [antigravity-codex-monitor](https://github.com/Lyl101010/antigravity-codex-monitor)（作者 Lyl101010，v2.8.6）的本地增强分支，**GitHub 发布版本为 Monitor 1.0.0**。
-> 为兼容上游更新检查与插件加载，`plugin/plugin.json` 的插件版本保留为 `2.8.6`；界面与文档显示的项目版本为 `1.0`。
+> 本项目是基于开源项目 [antigravity-codex-monitor](https://github.com/Lyl101010/antigravity-codex-monitor)（作者 Lyl101010，v2.8.6）的本地增强分支，**GitHub 发布版本为 Monitor 1.1.0**。
+> 本项目兼容基线为 `antigravity-codex-monitor 2.8.6`；当前版本为 **1.1.0**（`VERSION`、`plugin/plugin.json`、界面与文档同步）。插件在 Antigravity 中的显示名称已改为 **Monitor**，并使用自绘的 Monitor 图标（`plugin/assets/logo.svg`，与 Monitor 界面左上角图标一致）。
 >
 > **本仓库与发布包不包含任何本地数据**：没有真实账号、Token、账本、会话历史、日志、备份或真实截图。文档中的截图均使用合成示例数据；示例账号/目录/令牌均为占位演示内容。
 
 ## 界面预览
 
-![Monitor 1.0 主界面](docs/images/monitor-1.0-overview.png)
+![Monitor 1.1 主界面](docs/images/monitor-1.0-overview.png)
 
 *合成示例：Codex 任务、折叠过程、最终回复与工作区权限菜单*
 
@@ -23,7 +23,7 @@
 
 *合成示例：5h 额度仅剩 5% 时进入「计划切号」并暂停 Codex 自动重试*
 
-## Monitor 1.0 主要优化
+## Monitor 1.1 主要优化
 
 ### 1. 界面与交互
 
@@ -108,16 +108,22 @@
 - Codex 目录前端统一过滤：只保留 GPT 主版本 ≥ 6 的模型（隐藏 GPT-5.6/5.5 等），DSH 目录不受影响。
 - 修复模型目录并发加载竞态（in-flight Promise 去重）；上下文晚到时刷新已打开的菜单。
 
-### 9. 低内存模式（可选）
+### 9. 对话级派单硬开关（默认关闭）
 
-Monitor 的 MCP 服务默认使用官方 `mcp` SDK（自带客户端传输、Web 栈、OAuth 等大量 Monitor 用不到的模块）。低内存模式改用内置的轻量 stdio JSON-RPC 传输层（`plugin/lite_mcp.py`），**只实现 Monitor 需要的 initialize / tools / resources / ping**，不加载完整 SDK。
-
-- 启用方式一：在 MCP 启动参数追加 `--low-memory`；
-- 启用方式二：在 MCP 环境变量中设置 `ANTIGRAVITY_MONITOR_LOW_MEMORY=1`；
-- 工具列表（51 个）的 JSON Schema、UI 资源（`ui://antigravity-codex-monitor/app.html`）与 SDK 模式逐字段一致；已用官方 MCP SDK 客户端与 stdio 探针双向验证。
-- 实测单个 MCP 进程（初始化并读取工具列表后）：**标准模式约 77 MB 工作集 / 62 MB 私有提交 → 低内存模式约 46 MB 工作集 / 36 MB 私有提交**，单进程约省 30 MB 工作集、26 MB 私有提交（Windows + Python 3.13 实测；工作集随活跃度会波动）。
-- 可选配合：若不再使用 Antigravity 的事件推送，可把 follow-up 改为 `timer`/关闭 sidecar，再省一份约 20 MB 的 sidecar 进程。
-- 低内存模式不使用 `mcp` SDK 的独占协议扩展；若未来依赖 SDK 新增特性，请去掉该开关回到标准模式。
+- 为了彻底避免 Antigravity 自动派单，Monitor 在派单入口加了**按对话的后端硬门禁**：新对话默认 `开启派单`。
+- 面板顶部 Codex/DSH 选择器右侧有开关按钮：
+  - `▶ 开启派单` → 点击后变成 `● 派单已开启`；仅对当前对话生效，再点一次关闭；状态保存在 `~/.codex/monitor-dispatch-gates.json`，重启不丢。
+  - **打开 Monitor 页面本身不算开启**，必须手动点这个开关；模型不能自己开启（设置工具为 app-only，仅面板可见）。
+- 关闭状态下后端拒绝：
+  - `open_codex_monitor`（新建/打开派单，含模型自动打开面板）；
+  - `set_monitor_executor`（切换下一单执行器）；
+  - `continue_monitor_dispatch`（续派新轮次）；
+  - 该对话的自动重试调度（保留 scheduled，不启动）。
+- 关闭状态下仍允许：查看状态/诊断/历史、回答已有任务的问题与审批、插队纠偏（steer）、中止（cancel）、手动重试/放弃旧任务；正在跑的任务不会被杀掉。
+- 开启状态下仍需**你明确要求派单**才会派；中途说“你直接做，不要派单”模型会直接做，不会因为开关开着就强制派单；想彻底锁住就再点一下关掉。
+- 规则层（`plugin/rules/AGENTS.md`、`plugin/skills/monitor-dispatch/SKILL.md`）也改成严格 opt-in：只有明确要求派单/交给 Codex 或 DSH/使用 Monitor 时才允许派单；普通编码、数据审计、批处理、脚本、审查、图表等不会自动派单。
+- 新增 app-only MCP 工具 `set_dispatch_gate`（工具总数 52）和 `POST /api/dispatch-gate`；`/api/panel-context` 返回 `dispatch_enabled`。
+- 局限：门禁按 `conversation_id` 生效，Antigravity 正常使用无额外步骤；若从 Codex 等其它宿主直接调用 Monitor MCP，需要为该宿主使用的 conversation_id 在面板中开启（未开启时同样被拒绝）。
 
 ## 快速开始
 
@@ -130,7 +136,7 @@ Monitor 的 MCP 服务默认使用官方 `mcp` SDK（自带客户端传输、Web
 ### 安装
 
 ```bash
-# 解压后进入 Monitor-1.0.0 目录
+# 解压后进入 Monitor-1.1.0 目录
 python -m venv .venv
 # Windows: .venv\Scripts\python -m pip install -r requirements.txt
 # macOS/Linux: .venv/bin/python -m pip install -r requirements.txt
@@ -198,7 +204,7 @@ python install.py verify
 ## 项目结构
 
 ```text
-Monitor-1.0.0/
+Monitor-1.1.0/
 ├─ plugin/                  # 插件源码、预编译 UI、脚本、资源
 ├─ ops/                     # Windows 启停/状态/部署脚本（路径自适应）
 ├─ tests/                   # Python unittest + Node 测试 + 浏览器 smoke
@@ -214,7 +220,7 @@ Monitor-1.0.0/
 ## 运行测试
 
 ```bash
-# Python 单元测试（32 项）
+# Python 单元测试（34 项）
 python -m unittest discover -s tests -p "test_*.py" -v
 
 # Node 测试（需要 Node.js）

@@ -17,7 +17,7 @@ const state = {
   conversation_id: 'embedded-conv', history_query: '', supports_history_previews: true,
   next_codex_speed: 'fast', next_codex_effort: 'high', codex_model_policy: 'inherit_only',
   default_codex_model: null, route_executor: 'codex', default_executor: 'ask', workspace_mode: 'worktree',
-  permission_mode: 'workspace-write',
+  permission_mode: 'workspace-write', dispatch_enabled: true,
   account_switch: { plan_active: true, remaining_percent: 5.0, threshold_percent: 6, release_percent: 10,
     quota_source: 'codexpanel', account: { account_id: 'acc-test', email: 'test@example.com', label: 'test@example.com' },
     switch_seq: 1, switched_at_ms: 0, last_switch: { ts: '', to_id: '', detected_at_ms: 0 } },
@@ -68,6 +68,8 @@ const harness = [
   '    if (name === "get_codex_state") { reply({ content: [], structuredContent: state }); return; }',
   '    if (name === "set_monitor_executor" || name === "confirm_monitor_dispatch") { state.route_executor = args.executor || "dsh"; state.executor = state.route_executor; if (state.route_executor === "dsh") { state.default_dsh_model = "deepseek-flash"; state.next_dsh_effort = "max"; } reply({ content: [], structuredContent: { ok: true, context: state } }); return; }',
   '    if (name === "save_write_sandbox") { state.permission_mode = args.write_sandbox || "workspace-write"; reply({ content: [], structuredContent: { ok: true, context: state } }); return; }',
+  '    if (name === "set_dispatch_gate") { state.dispatch_enabled = !!args.enabled; reply({ content: [], structuredContent: { ok: true, dispatch_enabled: state.dispatch_enabled, conversation_id: state.conversation_id, context: { ...state } } }); return; }',
+  '    if (name === "clear_project_records") { if (!args.confirmation) reply({ content: [], structuredContent: { confirmation: "pc-1", count: 1 } }); else if (args.confirmation === "pc-1") reply({ content: [], structuredContent: { cleared: true, count: 1, dispatch_ids: ["dispatch-1"] } }); else reply({ content: [], structuredContent: { error: "bad confirmation" } }); return; }',
   '    if (name === "list_codex_models") { reply({ content: [], structuredContent: { models: [{ model: "gpt-6.3-astra", displayName: "GPT-6.3-Astra", efforts: ["low", "medium", "high", "ultra", "persistent"], configured: true }] } }); return; }',
   '    if (name === "list_dsh_models") { reply({ content: [], structuredContent: { models: [{ model: "deepseek-flash", displayName: "DeepSeek-V4.1-Flash", efforts: ["off", "low", "high", "max"], configured: true }] } }); return; }',
   '    if (name === "get_model_diagnostics") { reply({ content: [], structuredContent: { model: "gpt-6.3-astra", capacity: { status: "available", retries_15m: 0 }, fingerprint: { status: "missing" }, behavior: { status: "available", latency_ms: 1200 } } }); return; }',
@@ -200,6 +202,25 @@ try {
   const deleteSeen = await cdp.waitFor(`(() => { const d = document.querySelector('#appFrame').contentDocument; return d.querySelector('#modalRoot')?.textContent.includes('确认永久删除'); })()`);
   if (!deleteSeen) throw new Error('embedded delete preview modal failed');
   await cdp.eval(`(() => { document.querySelector('#appFrame').contentDocument.querySelector('[data-action="modal-close"]')?.click(); return true; })()`);
+  await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; const item = d.querySelector('#railScroll .session'); item?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 160 })); return true; })()`);
+  const ctxMenuSeen = await cdp.waitFor(`(() => { const d = document.querySelector('#appFrame').contentDocument; const m = d.querySelector('#sessionContextMenu'); return !!m && !m.hidden && /删除任务记录/.test(m.textContent); })()`);
+  if (!ctxMenuSeen) throw new Error('session right-click context menu missing');
+  await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; d.querySelector('#sessionContextMenu [data-action="delete-session-ctx"]')?.click(); return true; })()`);
+  const ctxDeleteSeen = await cdp.waitFor(`(() => { const d = document.querySelector('#appFrame').contentDocument; return d.querySelector('#modalRoot')?.textContent.includes('删除当前任务记录') && d.querySelector('#modalRoot')?.textContent.includes('确认永久删除'); })()`, 12000);
+  if (!ctxDeleteSeen) throw new Error('context-menu delete preview modal failed');
+  await cdp.eval(`(() => { document.querySelector('#appFrame').contentDocument.querySelector('[data-action="modal-close"]')?.click(); return true; })()`);
+  await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; const head = d.querySelector('#railScroll .proj-head'); head?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 100 })); return true; })()`);
+  const groupMenuSeen = await cdp.waitFor(`(() => { const d = document.querySelector('#appFrame').contentDocument; const m = d.querySelector('#sessionContextMenu'); return !!m && !m.hidden && /清空此分组/.test(m.textContent); })()`);
+  if (!groupMenuSeen) throw new Error('folder right-click clear menu missing');
+  await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; d.querySelector('#sessionContextMenu [data-action="clear-project-ctx"]')?.click(); return true; })()`);
+  const groupPreview = await cdp.waitFor(`(() => { const d = document.querySelector('#appFrame').contentDocument; const root = d.querySelector('#modalRoot'); return !!root && root.classList.contains('open') && root.textContent.includes('清空该分组的 Monitor 记录') && root.textContent.includes('不会删除磁盘文件夹') && /清空记录/.test(root.textContent); })()`, 12000);
+  if (!groupPreview) throw new Error('folder clear preview modal failed');
+  await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; d.querySelector('[data-action="project-clear-confirm"]')?.click(); return true; })()`);
+  const groupArmed = await cdp.waitFor(`(() => { const d = document.querySelector('#appFrame').contentDocument; return /再次点击确认清空/.test(d.querySelector('[data-action="project-clear-confirm"]')?.textContent || ''); })()`);
+  if (!groupArmed) throw new Error('folder clear confirm arming failed');
+  await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; d.querySelector('[data-action="project-clear-confirm"]')?.click(); return true; })()`);
+  const groupCleared = await cdp.waitFor(`window.__host.log.some((c) => c.name === 'clear_project_records' && c.args.confirmation === 'pc-1') && !document.querySelector('#appFrame').contentDocument.querySelector('#modalRoot')?.classList.contains('open')`, 12000);
+  if (!groupCleared) throw new Error('folder clear did not complete through host tool');
   const permDefault = await cdp.eval(`document.querySelector('#appFrame').contentDocument.querySelector('#permName')?.textContent || ''`);
   if (permDefault !== '工作区内修改') throw new Error('default permission label mismatch: ' + permDefault);
   await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; if (d.querySelector('#permMenu').hidden) d.querySelector('#permChip')?.click(); return true; })()`);
@@ -208,6 +229,14 @@ try {
   await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; d.querySelector('#permMenu [data-mode="read-only"]')?.click(); return true; })()`);
   const permSaved = await cdp.waitFor(`window.__host.log.some((c) => c.name === 'save_write_sandbox' && c.args.write_sandbox === 'read-only') && document.querySelector('#appFrame').contentDocument.querySelector('#permName')?.textContent === '仅可查看'`, 6000);
   if (!permSaved) throw new Error('permission save/update failed');
+  const gateOn = await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; const b = d.querySelector('#dispatchGateBtn'); return { visible: !!b && getComputedStyle(b).display !== 'none', on: !!b && b.classList.contains('on'), text: d.querySelector('#dispatchGateLong')?.textContent || '' }; })()`);
+  if (!gateOn.visible || !gateOn.on || !/已开启/.test(gateOn.text)) throw new Error('dispatch gate chip initial state wrong: ' + JSON.stringify(gateOn));
+  await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; d.querySelector('#dispatchGateBtn')?.click(); return true; })()`);
+  const gateOff = await cdp.waitFor(`window.__host.log.some((c) => c.name === 'set_dispatch_gate' && c.args.enabled === false) && (() => { const d = document.querySelector('#appFrame').contentDocument; const b = d.querySelector('#dispatchGateBtn'); return !!b && !b.classList.contains('on') && /开启派单/.test(d.querySelector('#dispatchGateLong')?.textContent || ''); })()`);
+  if (!gateOff) throw new Error('dispatch gate did not turn off');
+  await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; d.querySelector('#dispatchGateBtn')?.click(); return true; })()`);
+  const gateBack = await cdp.waitFor(`window.__host.log.filter((c) => c.name === 'set_dispatch_gate' && c.args.enabled === true).length >= 1 && (() => { const d = document.querySelector('#appFrame').contentDocument; const b = d.querySelector('#dispatchGateBtn'); return !!b && b.classList.contains('on') && /已开启/.test(d.querySelector('#dispatchGateLong')?.textContent || ''); })()`);
+  if (!gateBack) throw new Error('dispatch gate did not turn back on');
   // Switching the route to DSH while viewing a Codex turn must show DSH models, not GPT models.
   await cdp.eval(`(() => { const d = document.querySelector('#appFrame').contentDocument; d.querySelector('#btnDsh')?.click(); return true; })()`);
   const dshRoute = await cdp.waitFor(`(() => { const d = document.querySelector('#appFrame').contentDocument; return d.querySelector('#btnDsh')?.classList.contains('active') && d.querySelector('#app')?.classList.contains('exec-dsh') && /DeepSeek/.test(d.querySelector('#modelName')?.textContent || ''); })()`, 8000);
@@ -216,7 +245,7 @@ try {
   const dshMenu = await cdp.waitFor(`(() => { const d = document.querySelector('#appFrame').contentDocument; const m = d.querySelector('#modelMenu'); return !m.hidden && /DeepSeek-V4\\.1-Flash/.test(m.textContent) && !/GPT-6\\.3-Astra/.test(m.textContent) && !/跟随配置/.test(m.textContent); })()`, 8000);
   if (!dshMenu) throw new Error('DSH model menu did not switch to DeepSeek models');
   if (cdp.errors.length) throw new Error('console errors: ' + cdp.errors.join(' | '));
-  console.log(JSON.stringify({ ok: true, rendered, opened, drawer, pendingModal: true, answered, compactSeen, historySeen, textSeen, defaultsSeen, defaultsSaved, deleteSeen, dshRoute, dshMenu }, null, 2));
+  console.log(JSON.stringify({ ok: true, rendered, opened, drawer, pendingModal: true, answered, compactSeen, historySeen, textSeen, defaultsSeen, defaultsSaved, deleteSeen, ctxMenuSeen, ctxDeleteSeen, groupMenuSeen, groupPreview, groupCleared, gateOn, gateOff, gateBack, dshRoute, dshMenu }, null, 2));
 } catch (err) {
   console.error('EMBEDDED_SMOKE_FAILED:', err.message);
   if (cdp?.errors?.length) console.error('Console errors:', cdp.errors);

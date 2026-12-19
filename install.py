@@ -378,7 +378,7 @@ def install_locked(args, target, config=None, *, protected=()):
     server_script = '${PLUGIN_ROOT}/server.py'
     launch_args = monitor.get('args', [])
     if server_script not in launch_args:
-        launch_args = [server_script] + [flag for flag in launch_args if flag in ('--enable-http', '--low-memory')]
+        launch_args = [server_script] + [flag for flag in launch_args if flag == '--enable-http']
     # A virtualenv's python can resolve to the system binary. Preserve the
     # environment at its launch path as well as a runtime reached via a symlink.
     protected = set(protected)

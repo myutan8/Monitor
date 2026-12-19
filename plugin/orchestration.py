@@ -680,7 +680,7 @@ def process_retry_tick(now=None, *, launch=True):
                 result = analyze_failed_job(db, row, now)
                 summary["analyzed"] += 1
                 summary["scheduled" if result == "scheduled" else "dead_letter"] += 1
-            due = [dict(row) for row in db.execute("""SELECT id,executor FROM jobs
+            due = [dict(row) for row in db.execute("""SELECT id,executor,conversation FROM jobs
                 WHERE status='failed' AND retry_state='scheduled' AND next_retry_ms IS NOT NULL AND next_retry_ms<=?
                 ORDER BY next_retry_ms LIMIT 10""", (now,)).fetchall()]
     except (OSError, sqlite3.Error):
@@ -691,7 +691,17 @@ def process_retry_tick(now=None, *, launch=True):
             switching = bool(account_bridge.switch_plan_active())
         except Exception:
             switching = False
+        try:
+            import dispatch_gate
+            gate_enabled = dispatch_gate.is_enabled
+        except Exception:
+            gate_enabled = lambda _conversation: False
         for row in due:
+            if not gate_enabled(row.get("conversation") or ""):
+                # The conversation's dispatch gate is closed: keep the retry
+                # scheduled without launching a new attempt.
+                summary["paused"] += 1
+                continue
             if switching and row.get("executor") == "codex":
                 # Half-automatic account switch: keep Codex retries scheduled
                 # while the current account is planned for switching.  The
